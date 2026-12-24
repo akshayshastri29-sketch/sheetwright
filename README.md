@@ -41,6 +41,8 @@ python -m pip install -e ".[dev]"
 sheetwright init --roster class.csv --out Gradebook.xlsx
 
 # 2. Add marks for a new exam (CSV or XLSX with Student/Student ID and mark column)
+# Works on a workbook from `init` or a professor's existing gradebook.
+# If several sheets look like gradebooks, choose one with --sheet "Sheet name".
 sheetwright add --workbook Gradebook.xlsx --exam "Exam 2" --marks exam2.csv
 
 # 3. Review the staged copy, then save it (original is never touched before this)
@@ -58,7 +60,17 @@ What is guaranteed in this prototype:
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
 - Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
 
-This prototype is intentionally limited to `.xlsx` gradebooks in the generated layout and exact student ID or exact normalised name matching. Names and IDs from files are stored as text, never as formulas.
+### Existing gradebooks
+
+`add` can also work on an `.xlsx` gradebook that Sheetwright did not create. It looks for one visible sheet whose row 1 has a Student/Name header, exam columns with numeric marks (or formulas), and optionally an Average column. When it edits the staging copy, it:
+
+- appends the new exam column to the right of the existing columns, without inserting or moving old columns;
+- copies the existing header and mark styles, and leaves existing marks, other formulas, and other sheets untouched;
+- adds a hidden Student ID column (generated from row order) if the workbook has none, so later exams link to the same students;
+- extends an Average formula only when every row uses a simple `AVERAGE` over exactly all exam columns (or `IFERROR(AVERAGE(...), "")`). Custom/weighted/partial Average formulas, non-numeric extra columns, missing headers, and ambiguous layouts are refused instead of guessed;
+- stores names and IDs from files as text, never as formulas.
+
+The prototype is limited to `.xlsx` gradebooks, exact student ID or exact normalised name matching, and one row per student in row order. If several sheets look like gradebooks, `add` asks for `--sheet "<name>"`.
 
 ## Inputs we plan to support
 

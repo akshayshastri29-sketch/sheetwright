@@ -36,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
     add_cmd.add_argument("--exam", required=True, help="Name of the exam to add.")
     add_cmd.add_argument("--marks", required=True, help="Marks CSV or XLSX file.")
+    add_cmd.add_argument(
+        "--sheet",
+        default=None,
+        help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
+    )
 
     approve_cmd = sub.add_parser("approve", help="Save the reviewed working copy.")
     approve_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
@@ -57,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             result = engine.init_gradebook(args.roster, args.out)
             print(result["summary_text"])
         elif args.command == "add":
-            changeset = engine.stage_exam(args.workbook, args.exam, args.marks)
+            changeset = engine.stage_exam(args.workbook, args.exam, args.marks, args.sheet)
             print(f"Staged: {changeset['summary_text']}")
             for warning in changeset.get("warnings", []):
                 print(f"Note: {warning}")

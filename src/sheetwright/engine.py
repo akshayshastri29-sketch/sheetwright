@@ -119,12 +119,21 @@ def _read_marks(
     """Match marks to students. Returns (marks, warnings, blank count) or raises a conflict."""
     headers, rows = read_table(marks_path)
     id_idx, name_idx = find_identity_columns(headers)
+    raw_id_idx = id_idx
+    use_workbook_ids = layout.get("id_source", "workbook") == "workbook"
+    if not use_workbook_ids:
+        if id_idx is not None and name_idx is None:
+            raise SheetwrightError(
+                f"{marks_path.name} identifies students by Student ID, but the workbook has "
+                "no Student ID column yet. Include a Student/Name column instead."
+            )
+        id_idx = None
     if id_idx is None and name_idx is None:
         raise SheetwrightError(
             "Marks file needs a student column ('Student ID' or 'Student'/'Name'). "
             f"Found: {', '.join(headers)}"
         )
-    identity = {index for index in (id_idx, name_idx) if index is not None}
+    identity = {index for index in (raw_id_idx, name_idx) if index is not None}
     value_cols = [index for index in range(len(headers)) if index not in identity]
     if not value_cols:
         raise SheetwrightError(f"Marks file {marks_path.name} has no mark column.")
@@ -251,7 +260,7 @@ def _read_marks(
     return marks, warnings, blanks
 
 
-def stage_exam(workbook_path, exam_name, marks_path) -> dict:
+def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = None) -> dict:
     """Prepare a working copy that adds an exam; the original is never touched."""
     workbook_path = _require_xlsx(workbook_path, "Workbook")
     marks_path = _require_file(Path(marks_path), "Marks file")
@@ -260,7 +269,7 @@ def stage_exam(workbook_path, exam_name, marks_path) -> dict:
         raise SheetwrightError("Exam name cannot be empty.")
 
     base_hash = storage.sha256_file(workbook_path)
-    layout = workbook.inspect_gradebook(workbook_path)
+    layout = workbook.inspect_gradebook(workbook_path, sheet_name=sheet_name)
     norm_exam = norm_header(exam_name)
     for exam in layout["exam_cols"]:
         if norm_header(exam["name"]) == norm_exam:
@@ -287,7 +296,9 @@ def stage_exam(workbook_path, exam_name, marks_path) -> dict:
                 "The workbook changed while the preview was being prepared. "
                 "Nothing was saved — run add again."
             )
-        result = workbook.add_exam_to_workbook(staged_wb, exam_name, marks)
+        result = workbook.add_exam_to_workbook(
+            staged_wb, exam_name, marks, sheet_name=layout["sheet_name"]
+        )
         staged_hash = storage.sha256_file(staged_wb)
         marks_added = len(marks)
         summary_text = (
@@ -299,6 +310,7 @@ def stage_exam(workbook_path, exam_name, marks_path) -> dict:
             "staging_id": staging_id,
             "workbook": str(workbook_path),
             "workbook_name": workbook_path.name,
+            "sheet": layout["sheet_name"],
             "exam": exam_name,
             "exam_column": result["exam_column"],
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -349,6 +361,8 @@ def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) 
             "Nothing was saved."
         )
     if not isinstance(changeset.get("exam"), str) or not changeset["exam"].strip():
+        raise invalid
+    if not isinstance(changeset.get("sheet"), str) or not changeset["sheet"].strip():
         raise invalid
     exam_column = changeset.get("exam_column")
     if not isinstance(exam_column, str) or not _COLUMN_RE.fullmatch(exam_column):
@@ -401,6 +415,7 @@ def approve_staging(workbook_path, staging_id: str) -> dict:
         changeset["exam"],
         changeset["exam_column"],
         changeset["changes"],
+        sheet_name=changeset["sheet"],
     )
 
     history = storage.load_history(workbook_path)
