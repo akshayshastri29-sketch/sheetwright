@@ -48,3 +48,5 @@ See [`roadmap.md`](roadmap.md). Build order starts with the core loop (file drop
 ## Development
 
 The app has not been scaffolded yet. Once code lands, this section will describe how to set up a development environment, run tests, and build the installer.
+
+Team workflow, commit rules, release process, and the staged CI/CD plan are in [`GITHUB_PRACTICES.md`](GITHUB_PRACTICES.md).
