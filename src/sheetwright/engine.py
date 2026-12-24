@@ -1,0 +1,516 @@
+"""Core loop: init a gradebook, stage a new exam, approve safely, undo."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+from . import storage, workbook
+from .errors import ConflictError, SheetwrightError
+from .table import (
+    clean_id,
+    clean_text,
+    find_identity_columns,
+    norm_header,
+    normalize_name,
+    parse_mark,
+    read_table,
+)
+
+_XLSX_SUFFIX = ".xlsx"
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_CELL_RE = re.compile(r"[A-Z]{1,3}[1-9][0-9]*")
+_COLUMN_RE = re.compile(r"[A-Z]{1,3}")
+
+
+def _require_file(path: Path, label: str) -> Path:
+    path = Path(path)
+    if not path.exists():
+        raise SheetwrightError(f"{label} not found: {path}")
+    if not path.is_file():
+        raise SheetwrightError(f"{label} is not a file: {path}")
+    return path
+
+
+def _require_xlsx(path: Path, label: str = "Workbook") -> Path:
+    path = _require_file(path, label)
+    if path.suffix.lower() != _XLSX_SUFFIX:
+        raise SheetwrightError(f"{label} must be an .xlsx file: {path.name}")
+    return path.resolve()
+
+
+def _same_path(first: Path, second: Path) -> bool:
+    return os.path.normcase(str(first)) == os.path.normcase(str(second))
+
+
+def _remove_checkpoint_file(workbook_path: Path, checkpoint_name: str) -> None:
+    candidate = storage.versions_dir(workbook_path) / checkpoint_name
+    try:
+        candidate.unlink()
+    except OSError:
+        pass
+
+
+def init_gradebook(roster_path, out_path) -> dict:
+    """Create the baseline workbook from a roster CSV/XLSX."""
+    roster_path = _require_file(Path(roster_path), "Roster file")
+    out_path = Path(out_path)
+    if out_path.suffix.lower() != _XLSX_SUFFIX:
+        raise SheetwrightError("The gradebook must be saved as an .xlsx file.")
+    if out_path.exists():
+        raise SheetwrightError(
+            f"{out_path.name} already exists. "
+            "Choose a new name so the original is never overwritten."
+        )
+    headers, rows = read_table(roster_path)
+    id_idx, name_idx = find_identity_columns(headers)
+    if name_idx is None:
+        raise SheetwrightError(
+            f"Roster file needs a 'Name' or 'Student Name' column. Found: {', '.join(headers)}"
+        )
+    auto_ids = id_idx is None
+    students: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for row_number, row in enumerate(rows, start=2):
+        name = clean_text(row[name_idx] if name_idx < len(row) else None)
+        if not name:
+            raise SheetwrightError(f"Roster row {row_number}: missing student name.")
+        if auto_ids:
+            student_id = f"S{len(students) + 1:03d}"
+        else:
+            assert id_idx is not None
+            student_id = clean_id(row[id_idx] if id_idx < len(row) else None)
+            if not student_id:
+                raise SheetwrightError(f"Roster row {row_number}: missing Student ID for {name}.")
+        id_key = student_id.casefold()
+        if id_key in seen_ids:
+            raise SheetwrightError(f"Roster row {row_number}: duplicate Student ID '{student_id}'.")
+        seen_ids.add(id_key)
+        name_key = normalize_name(name)
+        if name_key in seen_names and auto_ids:
+            raise SheetwrightError(f"Roster row {row_number}: duplicate student name '{name}'.")
+        seen_names.add(name_key)
+        students.append({"id": student_id, "name": name})
+    if not students:
+        raise SheetwrightError("Roster file has no student rows.")
+    try:
+        workbook.build_gradebook(students, out_path)
+    except OSError as exc:
+        raise SheetwrightError(f"Could not create {out_path.name}: {exc}") from exc
+    return {
+        "path": str(out_path),
+        "students": len(students),
+        "summary_text": f"Created {out_path.name} with {len(students)} students.",
+    }
+
+
+def _read_marks(
+    marks_path: Path,
+    exam_name: str,
+    layout: dict,
+) -> tuple[list[dict], list[str], int]:
+    """Match marks to students. Returns (marks, warnings, blank count) or raises a conflict."""
+    headers, rows = read_table(marks_path)
+    id_idx, name_idx = find_identity_columns(headers)
+    if id_idx is None and name_idx is None:
+        raise SheetwrightError(
+            "Marks file needs a student column ('Student ID' or 'Student'/'Name'). "
+            f"Found: {', '.join(headers)}"
+        )
+    identity = {index for index in (id_idx, name_idx) if index is not None}
+    value_cols = [index for index in range(len(headers)) if index not in identity]
+    if not value_cols:
+        raise SheetwrightError(f"Marks file {marks_path.name} has no mark column.")
+    norm_exam = norm_header(exam_name)
+    if len(value_cols) == 1:
+        mark_idx = value_cols[0]
+    else:
+        matches = [index for index in value_cols if norm_header(headers[index]) == norm_exam]
+        if len(matches) == 1:
+            mark_idx = matches[0]
+        else:
+            columns_list = ", ".join(f"'{headers[index]}'" for index in value_cols)
+            raise ConflictError(
+                f"Marks file has several value columns ({columns_list}). "
+                f"Include a column named '{exam_name}' or keep only one mark column."
+            )
+
+    by_id = {student["id_key"]: student for student in layout["students"]}
+    by_name: dict[str, list[dict]] = defaultdict(list)
+    for student in layout["students"]:
+        by_name[student["name_key"]].append(student)
+
+    issues: list[str] = []
+    warnings: list[str] = []
+    resolved: dict[str, dict] = {}
+    for row_number, row in enumerate(rows, start=2):
+        sid = clean_id(row[id_idx]) if id_idx is not None and id_idx < len(row) else ""
+        name = clean_text(row[name_idx]) if name_idx is not None and name_idx < len(row) else ""
+        student = None
+        if sid:
+            student = by_id.get(sid.casefold())
+            if student is None:
+                issues.append(f"Row {row_number}: Student ID '{sid}' is not in the roster.")
+                continue
+            if name and normalize_name(name) != student["name_key"]:
+                issues.append(
+                    f"Row {row_number}: Student ID '{sid}' is '{student['name']}' in the "
+                    f"workbook but '{name}' in the file."
+                )
+                continue
+        elif name:
+            matches = by_name.get(normalize_name(name), [])
+            if not matches:
+                issues.append(f"Row {row_number}: '{name}' is not in the roster.")
+                continue
+            if len(matches) > 1:
+                issues.append(
+                    f"Row {row_number}: '{name}' matches more than one student — "
+                    "add a Student ID column."
+                )
+                continue
+            student = matches[0]
+        else:
+            issues.append(f"Row {row_number}: no student name or ID.")
+            continue
+
+        raw_mark = row[mark_idx] if mark_idx < len(row) else None
+        try:
+            value = parse_mark(raw_mark)
+        except ValueError:
+            issues.append(
+                f"Row {row_number} ({student['name']}): '{raw_mark}' is not a valid mark."
+            )
+            continue
+
+        key = student["id_key"]
+        existing = resolved.get(key)
+        if existing is None:
+            resolved[key] = {"student": student, "row": row_number, "value": value}
+            continue
+        old_value = existing["value"]
+        if old_value is None and value is not None:
+            existing["value"] = value
+            warnings.append(
+                f"Row {row_number} ({student['name']}): earlier blank entry ignored — "
+                f"mark {value} used."
+            )
+        elif value is None:
+            if old_value is None:
+                warnings.append(
+                    f"Row {row_number} ({student['name']}): duplicate blank entry ignored."
+                )
+            else:
+                warnings.append(
+                    f"Row {row_number} ({student['name']}): duplicate blank entry ignored — "
+                    f"mark {old_value} already given."
+                )
+        elif old_value != value:
+            issues.append(
+                f"Row {row_number} ({student['name']}): two different marks "
+                f"({old_value} and {value}) for the same student."
+            )
+        else:
+            warnings.append(
+                f"Row {row_number} ({student['name']}): duplicate mark {value} ignored."
+            )
+
+    if issues:
+        raise ConflictError(
+            f"Could not add '{exam_name}' — fix these first:\n - " + "\n - ".join(issues),
+            issues=issues,
+        )
+
+    marks: list[dict] = []
+    blanks = 0
+    for item in resolved.values():
+        student = item["student"]
+        value = item["value"]
+        if value is None:
+            blanks += 1
+            warnings.append(f"Row {item['row']} ({student['name']}): no mark — left blank.")
+            continue
+        marks.append(
+            {
+                "id_key": student["id_key"],
+                "student_id": student["id"],
+                "student_name": student["name"],
+                "row": student["row"],
+                "value": value,
+            }
+        )
+    if not marks:
+        raise ConflictError(f"Marks file has no marks to add for '{exam_name}'.")
+    return marks, warnings, blanks
+
+
+def stage_exam(workbook_path, exam_name, marks_path) -> dict:
+    """Prepare a working copy that adds an exam; the original is never touched."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    marks_path = _require_file(Path(marks_path), "Marks file")
+    exam_name = clean_text(exam_name)
+    if not exam_name:
+        raise SheetwrightError("Exam name cannot be empty.")
+
+    base_hash = storage.sha256_file(workbook_path)
+    layout = workbook.inspect_gradebook(workbook_path)
+    norm_exam = norm_header(exam_name)
+    for exam in layout["exam_cols"]:
+        if norm_header(exam["name"]) == norm_exam:
+            raise ConflictError(
+                f"An exam called '{exam['name']}' already exists in {workbook_path.name}."
+            )
+
+    marks, warnings, blanks = _read_marks(marks_path, exam_name, layout)
+
+    staging_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:6]
+    staging_folder = storage.staging_dir(workbook_path, staging_id)
+    staged_wb = staging_folder / "workbook.xlsx"
+    try:
+        staging_folder.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise SheetwrightError(f"Could not create a staging folder: {exc}") from exc
+    try:
+        shutil.copy2(workbook_path, staged_wb)
+        if (
+            storage.sha256_file(staged_wb) != base_hash
+            or storage.sha256_file(workbook_path) != base_hash
+        ):
+            raise SheetwrightError(
+                "The workbook changed while the preview was being prepared. "
+                "Nothing was saved — run add again."
+            )
+        result = workbook.add_exam_to_workbook(staged_wb, exam_name, marks)
+        staged_hash = storage.sha256_file(staged_wb)
+        marks_added = len(marks)
+        summary_text = (
+            f"Adds 1 exam ({exam_name}) and {marks_added} marks. Changes 0 marks, deletes nothing."
+        )
+        if blanks:
+            summary_text += f" {blanks} blank mark(s) left empty."
+        changeset = {
+            "staging_id": staging_id,
+            "workbook": str(workbook_path),
+            "workbook_name": workbook_path.name,
+            "exam": exam_name,
+            "exam_column": result["exam_column"],
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "base_sha256": base_hash,
+            "staged_sha256": staged_hash,
+            "label": f"Before {exam_name} marks were added",
+            "summary": {
+                "students_added": 0,
+                "exams_added": 1,
+                "marks_added": marks_added,
+                "marks_changed": 0,
+                "marks_deleted": 0,
+                "blanks": blanks,
+            },
+            "summary_text": summary_text,
+            "changes": result["changes"],
+            "warnings": warnings,
+        }
+        storage.write_json_atomic(staging_folder / "changeset.json", changeset)
+    except OSError as exc:
+        shutil.rmtree(staging_folder, ignore_errors=True)
+        raise SheetwrightError(f"Could not prepare the working copy: {exc}") from exc
+    except Exception:
+        shutil.rmtree(staging_folder, ignore_errors=True)
+        raise
+    changeset["staging_workbook"] = str(staged_wb)
+    return changeset
+
+
+def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) -> dict:
+    try:
+        changeset = json.loads(changeset_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SheetwrightError(f"Could not read staged change '{staging_id}': {exc}") from exc
+    invalid = SheetwrightError(
+        f"Staged change '{staging_id}' is not valid; nothing was saved — run add again."
+    )
+    if not isinstance(changeset, dict):
+        raise invalid
+    if changeset.get("staging_id") != staging_id:
+        raise invalid
+    recorded_workbook = changeset.get("workbook")
+    if not isinstance(recorded_workbook, str):
+        raise invalid
+    if not _same_path(Path(recorded_workbook).resolve(), workbook_path):
+        raise SheetwrightError(
+            f"This staged change belongs to a different workbook, not {workbook_path.name}. "
+            "Nothing was saved."
+        )
+    if not isinstance(changeset.get("exam"), str) or not changeset["exam"].strip():
+        raise invalid
+    exam_column = changeset.get("exam_column")
+    if not isinstance(exam_column, str) or not _COLUMN_RE.fullmatch(exam_column):
+        raise invalid
+    for field in ("base_sha256", "staged_sha256"):
+        value = changeset.get(field)
+        if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+            raise invalid
+    changes = changeset.get("changes")
+    if not isinstance(changes, list) or not changes:
+        raise invalid
+    for change in changes:
+        if not isinstance(change, dict):
+            raise invalid
+        cell_ref = change.get("cell")
+        if not isinstance(cell_ref, str) or not _CELL_RE.fullmatch(cell_ref):
+            raise invalid
+        value = change.get("new")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise invalid
+    return changeset
+
+
+def approve_staging(workbook_path, staging_id: str) -> dict:
+    """Promote the reviewed working copy, keeping the previous version as a checkpoint."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    staging_folder = storage.staging_dir(workbook_path, staging_id)
+    changeset_path = staging_folder / "changeset.json"
+    if not changeset_path.exists():
+        raise SheetwrightError(f"No staged change '{staging_id}' found for {workbook_path.name}.")
+    changeset = _load_changeset(changeset_path, staging_id, workbook_path)
+
+    storage.ensure_not_locked(workbook_path)
+    base_hash = changeset["base_sha256"]
+    if base_hash != storage.sha256_file(workbook_path):
+        raise SheetwrightError(
+            "The original workbook has changed since this preview was made. "
+            "Nothing was saved — run add again."
+        )
+
+    staged_wb = staging_folder / "workbook.xlsx"
+    if not staged_wb.exists():
+        raise SheetwrightError(f"Staged workbook is missing for '{staging_id}'.")
+    if storage.sha256_file(staged_wb) != changeset["staged_sha256"]:
+        raise SheetwrightError(
+            "The staged workbook was modified after the preview. Nothing was saved — run add again."
+        )
+    workbook.validate_staged(
+        staged_wb,
+        changeset["exam"],
+        changeset["exam_column"],
+        changeset["changes"],
+    )
+
+    history = storage.load_history(workbook_path)
+    entry = storage.create_checkpoint(workbook_path, changeset.get("label") or "Before change")
+    checkpoint_path = storage.versions_dir(workbook_path) / entry["checkpoint"]
+    entry["new_sha256"] = changeset["staged_sha256"]
+    entry["summary"] = changeset.get("summary_text", "")
+    try:
+        if (
+            entry["checkpoint_sha256"] != base_hash
+            or storage.sha256_file(workbook_path) != base_hash
+        ):
+            raise SheetwrightError(
+                "The workbook changed while it was being saved. Nothing was saved — try again."
+            )
+    except Exception:
+        _remove_checkpoint_file(workbook_path, entry["checkpoint"])
+        raise
+
+    try:
+        storage.atomic_replace_from(staged_wb, workbook_path)
+    except Exception as exc:
+        _remove_checkpoint_file(workbook_path, entry["checkpoint"])
+        raise SheetwrightError(f"Could not save {workbook_path.name}: {exc}") from exc
+
+    history["entries"].append(entry)
+    removed = storage.trim_history(workbook_path, history)
+    try:
+        storage.save_history(workbook_path, history)
+    except Exception as exc:
+        try:
+            storage.atomic_replace_from(checkpoint_path, workbook_path)
+        except Exception as rollback_exc:
+            raise SheetwrightError(
+                f"The new version was saved, but its history could not be recorded ({exc}). "
+                f"Your previous version is safe at {checkpoint_path}. "
+                f"Rolling back also failed: {rollback_exc}."
+            ) from exc
+        _remove_checkpoint_file(workbook_path, entry["checkpoint"])
+        raise SheetwrightError(
+            f"Could not record the save, so the workbook was left unchanged: {exc}"
+        ) from exc
+
+    storage.delete_checkpoints(workbook_path, removed)
+    shutil.rmtree(staging_folder, ignore_errors=True)
+    return {
+        "path": str(workbook_path),
+        "staging_id": staging_id,
+        "checkpoint": entry["checkpoint"],
+        "summary_text": changeset.get("summary_text", "Saved."),
+    }
+
+
+def undo_last(workbook_path) -> dict:
+    """Restore the most recent checkpoint; save the current file first so nothing is lost."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    history = storage.load_history(workbook_path)
+    if not history["entries"]:
+        raise SheetwrightError("Nothing to undo for this workbook.")
+    storage.ensure_not_locked(workbook_path)
+
+    entry = history["entries"][-1]
+    checkpoint_name = entry["checkpoint"]
+    checkpoint_path = storage.versions_dir(workbook_path) / checkpoint_name
+    if not checkpoint_path.exists():
+        raise SheetwrightError(f"Checkpoint file is missing: {checkpoint_name}")
+    expected_hash = entry.get("checkpoint_sha256")
+    if expected_hash and storage.sha256_file(checkpoint_path) != expected_hash:
+        raise SheetwrightError(
+            f"Checkpoint file '{checkpoint_name}' has changed; refusing to restore it."
+        )
+
+    current_entry = storage.create_checkpoint(workbook_path, "Before undo")
+    current_path = storage.versions_dir(workbook_path) / current_entry["checkpoint"]
+    try:
+        storage.atomic_replace_from(checkpoint_path, workbook_path)
+    except Exception as exc:
+        _remove_checkpoint_file(workbook_path, current_entry["checkpoint"])
+        raise SheetwrightError(f"Could not restore checkpoint: {exc}") from exc
+
+    history["entries"].pop()
+    history["entries"].append(current_entry)
+    removed = storage.trim_history(workbook_path, history)
+    try:
+        storage.save_history(workbook_path, history)
+    except Exception as exc:
+        try:
+            storage.atomic_replace_from(current_path, workbook_path)
+        except Exception as rollback_exc:
+            raise SheetwrightError(
+                "The previous version was restored, but its history could not be recorded "
+                f"({exc}). Your most recent version is safe at {current_path}. "
+                f"Rolling back also failed: {rollback_exc}."
+            ) from exc
+        _remove_checkpoint_file(workbook_path, current_entry["checkpoint"])
+        raise SheetwrightError(
+            f"Could not record the undo, so the workbook was left unchanged: {exc}"
+        ) from exc
+
+    storage.delete_checkpoints(workbook_path, removed)
+    label = str(entry.get("label") or "previous version")
+    return {
+        "path": str(workbook_path),
+        "restored_checkpoint": checkpoint_name,
+        "label": label,
+        "summary_text": f"Restored previous version ({label}).",
+    }
+
+
+def list_history(workbook_path) -> list[dict]:
+    """Return checkpoint entries for a workbook, oldest first."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    return storage.load_history(workbook_path)["entries"]

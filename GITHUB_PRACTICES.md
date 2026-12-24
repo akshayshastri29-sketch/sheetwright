@@ -80,6 +80,7 @@ CI/CD is worth doing, but in stages so it never blocks early work. The full deta
 - Keep permissions minimal (`permissions: contents: read` by default).
 - Pass secrets only through GitHub Secrets; never echo them or commit them.
 - Prefer official actions and pin versions; pin third-party actions to a full commit SHA.
+- Use `actions/checkout@v6.0.3+` (currently `@v7`) for this SHA-256 repository. Older versions create a SHA-1 local repository and fail to check out.
 - No telemetry or network calls to external services from CI beyond what is required to run tests.
 - Do not add placeholder CI before there is code to test; the first workflow ships with the first code commit.
 
