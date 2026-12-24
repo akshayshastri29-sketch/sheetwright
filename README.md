@@ -4,7 +4,7 @@
 
 Sheetwright is a local-first Windows app for professors and anyone else who lives in spreadsheets. Drop in a file, snap a photo, or just speak — and get back a tidy Excel workbook in the layout you already use, faster than typing it by hand.
 
-> **Status:** early design and roadmap stage. The application has not been built yet; this repository currently holds the roadmap and a small sample workbook.
+> **Status:** early prototype. The file-based core loop works through a command-line interface; the Windows app, installer, and voice/file readers are not built yet.
 
 ## What it will do
 
@@ -25,6 +25,40 @@ Sheetwright is a local-first Windows app for professors and anyone else who live
 
 - [`roadmap.md`](roadmap.md) — the product plan in nine parts: the promise, the professor's experience, the speed target, the layout model, inputs, safe saving, app components, build order, and success measures.
 - `Sheetwright.xlsx` — a tiny synthetic gradebook used as a sample file. All names are fictional.
+- `src/sheetwright/` — the core-loop prototype and its `sheetwright` command-line interface.
+- `tests/` — synthetic tests for the core loop and safety checks.
+
+## Try the prototype (command line)
+
+Requires Python 3.12. From the repository root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+
+# 1. Create a gradebook from a class roster (CSV or XLSX with Name, optional Student ID)
+sheetwright init --roster class.csv --out Gradebook.xlsx
+
+# 2. Add marks for a new exam (CSV or XLSX with Student/Student ID and mark column)
+sheetwright add --workbook Gradebook.xlsx --exam "Exam 2" --marks exam2.csv
+
+# 3. Review the staged copy, then save it (original is never touched before this)
+sheetwright approve --workbook Gradebook.xlsx --staging <staging-id>
+
+# 4. History and one-command undo
+sheetwright history --workbook Gradebook.xlsx
+sheetwright undo --workbook Gradebook.xlsx
+```
+
+What is guaranteed in this prototype:
+
+- `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`.
+- `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
+- `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
+- Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
+
+This prototype is intentionally limited to `.xlsx` gradebooks in the generated layout and exact student ID or exact normalised name matching. Names and IDs from files are stored as text, never as formulas.
 
 ## Inputs we plan to support
 
@@ -47,6 +81,14 @@ See [`roadmap.md`](roadmap.md). Build order starts with the core loop (file drop
 
 ## Development
 
-The app has not been scaffolded yet. Once code lands, this section will describe how to set up a development environment, run tests, and build the installer.
+With the virtual environment active from the steps above:
+
+```powershell
+ruff check .
+ruff format --check .
+pytest
+```
+
+CI runs the same lint, format, and test checks on `windows-latest` for every pull request and push to `main`.
 
 Team workflow, commit rules, and release process are in [`GITHUB_PRACTICES.md`](GITHUB_PRACTICES.md); the detailed staged CI/CD approach is in [`CI_CD_PLAN.md`](CI_CD_PLAN.md).

@@ -48,6 +48,7 @@ release/
 
 # Local Sheetwright data (never commit real user data)
 .sheetwright/
+Versions/
 workspaces/
 vault/
 staging/
