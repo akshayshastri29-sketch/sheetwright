@@ -12,6 +12,7 @@ Read alongside [`GITHUB_PRACTICES.md`](GITHUB_PRACTICES.md), which governs how e
 - Only synthetic data in CI. Fake students, fake marks. Real professor data never touches GitHub.
 - Keep the main check fast (under ~5 minutes) so it doesn't get skipped or disabled.
 - Pin Python/Node versions and action versions (official actions by major, third-party actions by full commit SHA).
+- Use `actions/checkout@v6.0.3+` (currently `@v7`) for this SHA-256 repository. Older versions create a SHA-1 local repository and fail to check out.
 - Keep workflow permissions minimal (`contents: read` by default) and never expose secrets.
 - No telemetry or external network calls from tests.
 
