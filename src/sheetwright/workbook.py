@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from copy import copy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +11,7 @@ from uuid import uuid4
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .errors import SheetwrightError
 from .table import (
@@ -28,11 +29,23 @@ SCHEMA_VERSION = 1
 ID_HEADER = "Student ID"
 NAME_HEADER = "Student Name"
 AVG_HEADER = "Average"
+AVG_HEADER_ALIASES = frozenset({"average", "avg", "mean"})
 
 HEADER_FONT = Font(bold=True, color="FFFFFF")
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 HEADER_ALIGN = Alignment(horizontal="center", vertical="center")
 CENTER = Alignment(horizontal="center")
+
+_AVG_PLAIN_RE = re.compile(r"^(=AVERAGE\()([^()]*)(\))$", re.IGNORECASE)
+_AVG_IFERROR_RE = re.compile(
+    r'^(=IFERROR\(AVERAGE\()([^()]*)(\),\s*(?:""|0)\))$',
+    re.IGNORECASE,
+)
+_CELL_REF_RE = re.compile(r"^\$?([A-Z]{1,3})\$?(\d+)$", re.IGNORECASE)
+_RANGE_REF_RE = re.compile(
+    r"^\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)$",
+    re.IGNORECASE,
+)
 
 
 def _copy_style(source, target) -> None:
@@ -134,6 +147,61 @@ def build_gradebook(students: list[dict[str, str]], out_path: Path) -> None:
         wb.close()
 
 
+def _average_formula_parts(formula: object) -> tuple[str, str, str] | None:
+    if not isinstance(formula, str):
+        return None
+    text = formula.strip()
+    for pattern in (_AVG_PLAIN_RE, _AVG_IFERROR_RE):
+        match = pattern.fullmatch(text)
+        if match:
+            return match.group(1), match.group(2), match.group(3)
+    return None
+
+
+def _average_arg_columns(args: str, row: int) -> set[int] | None:
+    if not args.strip():
+        return None
+    columns: set[int] = set()
+    for part in args.split(","):
+        part = part.strip()
+        range_match = _RANGE_REF_RE.fullmatch(part)
+        if range_match:
+            start_col, start_row, end_col, end_row = range_match.groups()
+            if int(start_row) != row or int(end_row) != row:
+                return None
+            first = column_index_from_string(start_col.upper())
+            last = column_index_from_string(end_col.upper())
+            if first > last:
+                return None
+            columns.update(range(first, last + 1))
+            continue
+        cell_match = _CELL_REF_RE.fullmatch(part)
+        if not cell_match:
+            return None
+        col_letter, cell_row = cell_match.groups()
+        if int(cell_row) != row:
+            return None
+        columns.add(column_index_from_string(col_letter.upper()))
+    return columns
+
+
+def _simple_average_parts(
+    formula: object,
+    row: int,
+    exam_cols: list[dict],
+) -> tuple[str, str, str] | None:
+    parts = _average_formula_parts(formula)
+    if parts is None:
+        return None
+    prefix, args, suffix = parts
+    columns = _average_arg_columns(args, row)
+    if columns is None:
+        return None
+    if columns != {exam["col"] for exam in exam_cols}:
+        return None
+    return prefix, args, suffix
+
+
 def _layout_from_ws(ws, workbook_name: str = "workbook") -> dict:
     max_col = ws.max_column
     headers_raw = [ws.cell(row=1, column=c).value for c in range(1, max_col + 1)]
@@ -198,15 +266,227 @@ def _layout_from_ws(ws, workbook_name: str = "workbook") -> dict:
     if not students:
         raise SheetwrightError(f"{workbook_name} has no student rows.")
     return {
+        "kind": "generated",
+        "sheet_name": ws.title,
         "id_col": id_col,
         "name_col": name_col,
         "avg_col": avg_col,
         "exam_cols": exam_cols,
         "students": students,
+        "id_source": "workbook",
     }
 
 
-def inspect_gradebook(path: Path) -> dict:
+def _is_generated_workbook(wb) -> bool:
+    if META_SHEET not in wb.sheetnames:
+        return False
+    meta = wb[META_SHEET]
+    for row in range(1, meta.max_row + 1):
+        key = clean_text(meta.cell(row=row, column=1).value)
+        value = clean_text(meta.cell(row=row, column=2).value)
+        if key == "layout" and value == "gradebook":
+            return True
+    return False
+
+
+def _is_existing_sheet_candidate(ws) -> bool:
+    if ws.sheet_state != "visible":
+        return False
+    name_cols = [
+        col
+        for col in range(1, ws.max_column + 1)
+        if norm_header(ws.cell(row=1, column=col).value) in NAME_HEADER_ALIASES
+    ]
+    if not name_cols:
+        return False
+    for col in name_cols:
+        for row in range(2, ws.max_row + 1):
+            if clean_text(ws.cell(row=row, column=col).value):
+                return True
+    return False
+
+
+def _select_existing_sheet(wb, workbook_name: str, sheet_name: str | None):
+    if sheet_name is not None:
+        if sheet_name not in wb.sheetnames:
+            raise SheetwrightError(f"{workbook_name} has no sheet called '{sheet_name}'.")
+        ws = wb[sheet_name]
+        if ws.sheet_state != "visible":
+            raise SheetwrightError(
+                f"{workbook_name}: sheet '{sheet_name}' is hidden; choose a visible sheet."
+            )
+        return ws
+    candidates = [ws for ws in wb.worksheets if _is_existing_sheet_candidate(ws)]
+    if not candidates:
+        raise SheetwrightError(
+            f"{workbook_name} does not look like a gradebook. Expected a visible sheet with a "
+            "Student/Name header in row 1 and student rows."
+        )
+    if len(candidates) > 1:
+        names = ", ".join(ws.title for ws in candidates)
+        raise SheetwrightError(
+            f"{workbook_name} has several sheets that look like gradebooks ({names}). "
+            'Add --sheet "<name>" to choose one.'
+        )
+    return candidates[0]
+
+
+def _existing_layout_from_ws(ws, workbook_name: str) -> dict:
+    max_col = ws.max_column
+    max_row = ws.max_row
+    headers = {
+        col: clean_text(ws.cell(row=1, column=col).value)
+        for col in range(1, max_col + 1)
+        if clean_text(ws.cell(row=1, column=col).value)
+    }
+    if not headers:
+        raise SheetwrightError(f"{workbook_name}: sheet '{ws.title}' has no header row.")
+    last_col = max(headers)
+    for col in range(1, last_col + 1):
+        if col not in headers:
+            raise SheetwrightError(
+                f"{workbook_name}: sheet '{ws.title}' column {get_column_letter(col)} "
+                "has no header in row 1."
+            )
+    for row in range(2, max_row + 1):
+        for col in range(last_col + 1, max_col + 1):
+            if ws.cell(row=row, column=col).value is not None:
+                raise SheetwrightError(
+                    f"{workbook_name}: sheet '{ws.title}' column {get_column_letter(col)} "
+                    f"has a value in row {row} but no header."
+                )
+
+    seen_headers: dict[str, int] = {}
+    for col, header in headers.items():
+        key = norm_header(header)
+        if key in seen_headers:
+            raise SheetwrightError(
+                f"{workbook_name}: sheet '{ws.title}' has duplicate column header '{header}'."
+            )
+        seen_headers[key] = col
+
+    name_cols = [
+        col for col, header in headers.items() if norm_header(header) in NAME_HEADER_ALIASES
+    ]
+    id_cols = [col for col, header in headers.items() if norm_header(header) in ID_HEADER_ALIASES]
+    avg_cols = [col for col, header in headers.items() if norm_header(header) in AVG_HEADER_ALIASES]
+    if not name_cols:
+        raise SheetwrightError(
+            f"{workbook_name}: sheet '{ws.title}' has no Student/Name column in row 1."
+        )
+    if len(name_cols) > 1:
+        raise SheetwrightError(
+            f"{workbook_name}: sheet '{ws.title}' has more than one Student/Name column."
+        )
+    if len(id_cols) > 1:
+        raise SheetwrightError(
+            f"{workbook_name}: sheet '{ws.title}' has more than one Student ID column."
+        )
+    if len(avg_cols) > 1:
+        raise SheetwrightError(
+            f"{workbook_name}: sheet '{ws.title}' has more than one Average column."
+        )
+    name_col = name_cols[0]
+    id_col = id_cols[0] if id_cols else None
+    avg_col = avg_cols[0] if avg_cols else None
+
+    identity_cols = {col for col in (id_col, name_col, avg_col) if col is not None}
+    exam_cols = [
+        {"col": col, "name": headers[col]}
+        for col in range(1, last_col + 1)
+        if col not in identity_cols
+    ]
+
+    students: list[dict] = []
+    seen_ids: set[str] = set()
+    for row in range(2, max_row + 1):
+        row_values = [ws.cell(row=row, column=col).value for col in range(1, last_col + 1)]
+        if all(value is None for value in row_values):
+            continue
+        raw_name = ws.cell(row=row, column=name_col).value
+        name = clean_text(raw_name)
+        if not name:
+            raise SheetwrightError(
+                f"{workbook_name}: sheet '{ws.title}' row {row} has no student name."
+            )
+        if id_col is not None:
+            student_id = clean_id(ws.cell(row=row, column=id_col).value)
+            if not student_id:
+                raise SheetwrightError(
+                    f"{workbook_name}: sheet '{ws.title}' row {row} has no Student ID."
+                )
+        else:
+            student_id = f"S{len(students) + 1:03d}"
+        id_key = student_id.casefold()
+        if id_key in seen_ids:
+            raise SheetwrightError(f"{workbook_name}: duplicate Student ID '{student_id}'.")
+        seen_ids.add(id_key)
+
+        for exam in exam_cols:
+            value = ws.cell(row=row, column=exam["col"]).value
+            if value is None:
+                continue
+            is_formula = isinstance(value, str) and value.startswith("=")
+            if isinstance(value, bool) or not (isinstance(value, (int, float)) or is_formula):
+                raise SheetwrightError(
+                    f"{workbook_name}: sheet '{ws.title}' column '{exam['name']}' has a "
+                    f"non-numeric value in row {row}; this layout is not supported yet."
+                )
+
+        if avg_col is not None:
+            avg_cell = ws.cell(row=row, column=avg_col)
+            if exam_cols:
+                if _simple_average_parts(avg_cell.value, row, exam_cols) is None:
+                    raise SheetwrightError(
+                        f"{workbook_name}: Average cell {avg_cell.coordinate} must be a simple "
+                        "AVERAGE of all exam columns; Sheetwright will not guess a custom formula."
+                    )
+            elif avg_cell.value is not None and clean_text(avg_cell.value) != "":
+                raise SheetwrightError(
+                    f"{workbook_name}: Average cell {avg_cell.coordinate} is not a simple "
+                    "AVERAGE formula; Sheetwright will not guess a custom formula."
+                )
+
+        students.append(
+            {
+                "row": row,
+                "id": student_id,
+                "id_key": id_key,
+                "name": name,
+                "name_key": normalize_name(name),
+            }
+        )
+    if not students:
+        raise SheetwrightError(f"{workbook_name}: sheet '{ws.title}' has no student rows.")
+    return {
+        "kind": "existing",
+        "sheet_name": ws.title,
+        "id_col": id_col,
+        "name_col": name_col,
+        "avg_col": avg_col,
+        "exam_cols": exam_cols,
+        "students": students,
+        "id_source": "workbook" if id_col is not None else "generated",
+        "last_col": last_col,
+    }
+
+
+def _inspect_wb(wb, workbook_name: str, sheet_name: str | None = None) -> dict:
+    if _is_generated_workbook(wb):
+        if SHEET_NAME not in wb.sheetnames:
+            raise SheetwrightError(
+                f"{workbook_name} is not a Sheetwright gradebook (missing '{SHEET_NAME}' sheet)."
+            )
+        if sheet_name is not None and sheet_name != SHEET_NAME:
+            raise SheetwrightError(
+                f"Sheet '{sheet_name}' is not the Sheetwright gradebook sheet in {workbook_name}."
+            )
+        return _layout_from_ws(wb[SHEET_NAME], workbook_name)
+    ws = _select_existing_sheet(wb, workbook_name, sheet_name)
+    return _existing_layout_from_ws(ws, workbook_name)
+
+
+def inspect_gradebook(path: Path, sheet_name: str | None = None) -> dict:
     """Open a workbook and return its gradebook layout and students."""
     path = Path(path)
     try:
@@ -214,35 +494,139 @@ def inspect_gradebook(path: Path) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise SheetwrightError(f"Could not open workbook {path.name}: {exc}") from exc
     try:
-        if SHEET_NAME not in wb.sheetnames:
-            raise SheetwrightError(
-                f"{path.name} is not a Sheetwright gradebook (missing '{SHEET_NAME}' sheet)."
-            )
-        return _layout_from_ws(wb[SHEET_NAME], path.name)
+        return _inspect_wb(wb, path.name, sheet_name)
     finally:
         wb.close()
 
 
-def add_exam_to_workbook(path: Path, exam_name: str, marks: list[dict]) -> dict:
-    """Edit the staging copy: add an exam column, write marks, refresh Average formulas."""
+def _add_hidden_id_column(ws, layout: dict, id_col: int) -> None:
+    name_col = layout["name_col"]
+    header_cell = ws.cell(row=1, column=id_col)
+    _copy_style(ws.cell(row=1, column=name_col), header_cell)
+    _set_literal(header_cell, ID_HEADER)
+    for student in layout["students"]:
+        row = student["row"]
+        cell = ws.cell(row=row, column=id_col)
+        _copy_style(ws.cell(row=row, column=name_col), cell)
+        cell.number_format = "@"
+        _set_literal(cell, student["id"])
+    column = ws.column_dimensions[get_column_letter(id_col)]
+    column.hidden = True
+    column.width = 16
+
+
+def _extend_average_formula(
+    avg_cell,
+    row: int,
+    exam_cols: list[dict],
+    new_col: int,
+    workbook_name: str,
+) -> None:
+    parts = _simple_average_parts(avg_cell.value, row, exam_cols)
+    new_ref = f"{get_column_letter(new_col)}{row}"
+    if parts is None:
+        if not exam_cols and (avg_cell.value is None or clean_text(avg_cell.value) == ""):
+            avg_cell.value = f"=AVERAGE({new_ref})"
+            return
+        raise SheetwrightError(
+            f"{workbook_name}: Average cell {avg_cell.coordinate} must be a simple "
+            "AVERAGE of all exam columns; Sheetwright will not guess a custom formula."
+        )
+    prefix, args, suffix = parts
+    avg_cell.value = f"{prefix}{args},{new_ref}{suffix}"
+
+
+def _add_exam_existing(
+    ws,
+    layout: dict,
+    exam_name: str,
+    marks: list[dict],
+    workbook_name: str,
+) -> dict:
+    id_col = layout["id_col"]
+    last_col = layout["last_col"]
+    if id_col is None:
+        id_col = last_col + 1
+        _add_hidden_id_column(ws, layout, id_col)
+        next_col = id_col + 1
+    else:
+        next_col = last_col + 1
+    new_col = next_col
+
+    exam_cols = layout["exam_cols"]
+    header_template_col = exam_cols[-1]["col"] if exam_cols else layout["name_col"]
+    header_cell = ws.cell(row=1, column=new_col)
+    _copy_style(ws.cell(row=1, column=header_template_col), header_cell)
+    _set_literal(header_cell, exam_name)
+    if exam_cols:
+        template_width = ws.column_dimensions[get_column_letter(header_template_col)].width
+        if template_width:
+            ws.column_dimensions[get_column_letter(new_col)].width = template_width
+
+    id_to_student = {student["id_key"]: student for student in layout["students"]}
+    changes: list[dict] = []
+    for mark in marks:
+        student = id_to_student[mark["id_key"]]
+        row = student["row"]
+        cell = ws.cell(row=row, column=new_col, value=mark["value"])
+        if exam_cols:
+            _copy_style(ws.cell(row=row, column=header_template_col), cell)
+        else:
+            _copy_style(ws.cell(row=row, column=layout["name_col"]), cell)
+            cell.number_format = "General"
+        changes.append(
+            {
+                "student_id": student["id"],
+                "student_name": student["name"],
+                "row": row,
+                "cell": f"{get_column_letter(new_col)}{row}",
+                "old": None,
+                "new": mark["value"],
+            }
+        )
+
+    avg_col = layout["avg_col"]
+    if avg_col is not None:
+        for student in layout["students"]:
+            row = student["row"]
+            avg_cell = ws.cell(row=row, column=avg_col)
+            _extend_average_formula(avg_cell, row, exam_cols, new_col, workbook_name)
+
+    return {
+        "exam_column": get_column_letter(new_col),
+        "exam_index": new_col,
+        "average_column": get_column_letter(avg_col) if avg_col is not None else None,
+        "changes": changes,
+    }
+
+
+def add_exam_to_workbook(
+    path: Path,
+    exam_name: str,
+    marks: list[dict],
+    sheet_name: str | None = None,
+) -> dict:
+    """Edit the staging copy: add an exam column and write marks."""
     path = Path(path)
     try:
         wb = load_workbook(path)
     except Exception as exc:  # noqa: BLE001
         raise SheetwrightError(f"Could not open staged workbook {path.name}: {exc}") from exc
     try:
-        if SHEET_NAME not in wb.sheetnames:
-            raise SheetwrightError(
-                f"{path.name} is not a Sheetwright gradebook (missing '{SHEET_NAME}' sheet)."
-            )
-        ws = wb[SHEET_NAME]
-        layout = _layout_from_ws(ws, path.name)
+        layout = _inspect_wb(wb, path.name, sheet_name)
+        ws = wb[layout["sheet_name"]]
         norm_exam = norm_header(exam_name)
         for exam in layout["exam_cols"]:
             if norm_header(exam["name"]) == norm_exam:
                 raise SheetwrightError(
                     f"An exam called '{exam['name']}' already exists in {path.name}."
                 )
+
+        if layout["kind"] == "existing":
+            result = _add_exam_existing(ws, layout, exam_name, marks, path.name)
+            wb.calculation.fullCalcOnLoad = True
+            wb.save(path)
+            return result
 
         new_col = layout["avg_col"]
         has_exams = bool(layout["exam_cols"])
@@ -294,14 +678,14 @@ def add_exam_to_workbook(path: Path, exam_name: str, marks: list[dict]) -> dict:
         ws.freeze_panes = f"{get_column_letter(layout['name_col'] + 1)}2"
         wb.calculation.fullCalcOnLoad = True
         wb.save(path)
+        return {
+            "exam_column": get_column_letter(new_col),
+            "exam_index": new_col,
+            "average_column": get_column_letter(avg_col_after),
+            "changes": changes,
+        }
     finally:
         wb.close()
-    return {
-        "exam_column": get_column_letter(new_col),
-        "exam_index": new_col,
-        "average_column": get_column_letter(avg_col_after),
-        "changes": changes,
-    }
 
 
 def validate_staged(
@@ -309,6 +693,7 @@ def validate_staged(
     exam_name: str,
     exam_column: str | None = None,
     expected_changes: list[dict] | None = None,
+    sheet_name: str | None = None,
 ) -> dict:
     """Make sure a staged workbook opens and matches the previewed exam and marks."""
     path = Path(path)
@@ -317,10 +702,8 @@ def validate_staged(
     except Exception as exc:  # noqa: BLE001
         raise SheetwrightError(f"Staged workbook is not readable: {exc}") from exc
     try:
-        if SHEET_NAME not in wb.sheetnames:
-            raise SheetwrightError("Staged workbook is missing the Gradebook sheet.")
-        ws = wb[SHEET_NAME]
-        layout = _layout_from_ws(ws, path.name)
+        layout = _inspect_wb(wb, path.name, sheet_name)
+        ws = wb[layout["sheet_name"]]
         norm_exam = norm_header(exam_name)
         exam_cols = [exam for exam in layout["exam_cols"] if norm_header(exam["name"]) == norm_exam]
         if not exam_cols:
@@ -345,12 +728,16 @@ def validate_staged(
                     raise SheetwrightError(
                         f"Staged workbook does not match the preview at cell {cell_ref}."
                     )
-        for student in layout["students"]:
-            average = ws.cell(row=student["row"], column=layout["avg_col"]).value
-            if not isinstance(average, str) or not average.startswith("=IFERROR(AVERAGE("):
-                raise SheetwrightError(
-                    f"Staged workbook is missing the Average formula for row {student['row']}."
-                )
+        if layout["kind"] == "existing":
+            if layout["id_col"] is None:
+                raise SheetwrightError("Staged workbook is missing the hidden Student ID column.")
+        else:
+            for student in layout["students"]:
+                average = ws.cell(row=student["row"], column=layout["avg_col"]).value
+                if not isinstance(average, str) or not average.startswith("=IFERROR(AVERAGE("):
+                    raise SheetwrightError(
+                        f"Staged workbook is missing the Average formula for row {student['row']}."
+                    )
     finally:
         wb.close()
     return layout
