@@ -1,0 +1,76 @@
+# OS and editor files
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+
+# Secrets and local configuration
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build output and installers
+build/
+dist/
+out/
+release/
+*.exe
+*.msi
+*.msix
+*.appx
+
+# Local Sheetwright data (never commit real user data)
+.sheetwright/
+workspaces/
+vault/
+staging/
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Downloaded models and caches
+models/
+model-cache/
+*.gguf
+*.onnx
+
+# Logs and temporary files
+logs/
+*.log
+*.tmp
+
+# Office lock and temporary files
+~$*.xlsx
+~$*.docx
+~$*.pptx
+~$*.xls
+.~lock.*
