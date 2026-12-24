@@ -36,6 +36,7 @@ How work is done in this repository. Applies to everything GitHub-related: commi
 - Open a **pull request** for anything non-trivial, even when working alone. The PR description should say what changed, why, and link the issue (`Closes #12`).
 - Review the diff before every commit and push — check for unintended edits, secrets, personal data, and binary files.
 - Never rewrite history on `main` (`push --force`, rebase of shared commits).
+- **Branch cleanup:** keep a safety window of branches for the 5 most recently merged PRs. After every 5th merged PR, sweep local and remote branches and delete merged branches older than those 5 — after the first sweep this is normally the previous batch of 5. Only delete branches whose PR is merged; keep `main`, branches with open PRs, and any branch with unmerged commits.
 - Once the app has code and tests, protect `main`: require PRs, block force pushes, and require CI checks to pass.
 
 ## 4. Issues, projects, and milestones
@@ -98,7 +99,7 @@ CI/CD is worth doing, but in stages so it never blocks early work. The full deta
 - Read this file before any GitHub-related action in this repo.
 - Use the owner's existing `git` and `gh` authentication; never print, store, or commit tokens.
 - Show or review the diff before committing; keep commits small and well-messaged.
-- Do not add a license, change visibility, rewrite history, force-push, or delete branches/releases without explicit approval.
+- Do not add a license, change visibility, rewrite history, force-push, or delete branches/releases without explicit approval, apart from the merged-branch cleanup rule in section 3.
 - Follow the CI/CD rules above; do not invent extra workflows beyond the staged plan.
 
 ## 9. Repository settings checklist
