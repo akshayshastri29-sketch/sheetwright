@@ -53,7 +53,7 @@ How work is done in this repository. Applies to everything GitHub-related: commi
 
 ## 6. CI/CD — staged plan
 
-CI/CD is worth doing, but in stages so it never blocks early work.
+CI/CD is worth doing, but in stages so it never blocks early work. The full detail (workflow files, triggers, test scope, release steps) is in [`CI_CD_PLAN.md`](CI_CD_PLAN.md). Summary:
 
 ### When the first application code lands
 
