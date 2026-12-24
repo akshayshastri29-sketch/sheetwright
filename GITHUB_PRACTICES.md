@@ -2,6 +2,8 @@
 
 How work is done in this repository. Applies to everything GitHub-related: commits, branches, pull requests, issues, projects, releases, repository settings, and CI/CD. Follow it for every change, whether made by a person or with an AI assistant.
 
+> **Living document, not a fixed rulebook.** If you notice an improvement, gap, or something outdated here or in [`CI_CD_PLAN.md`](CI_CD_PLAN.md), propose the change to the owner first and wait for approval before editing or applying it.
+
 ---
 
 ## 1. Before code lands
