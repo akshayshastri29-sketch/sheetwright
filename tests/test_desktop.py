@@ -3,11 +3,15 @@ from openpyxl import Workbook, load_workbook
 
 from sheetwright import (
     SheetwrightError,
+    approve_staging,
     discard_staging,
     init_gradebook,
+    list_history,
     list_visible_sheets,
+    restore_checkpoint,
     stage_exam,
     storage,
+    undo_last,
 )
 from sheetwright.cli import main
 from sheetwright.desktop import DesktopState, suggested_exam_name
@@ -189,6 +193,131 @@ def test_desktop_state_sheet_choice_for_multiple_candidate_sheets(tmp_path):
     assert inspection["sheet"] == "Class B"
     assert inspection["student_count"] == 2
     assert state.sheet_name == "Class B"
+
+
+def test_restore_checkpoint_older_version_keeps_current_and_undoes(write_csv, tmp_path):
+    book = _existing_book(tmp_path)
+    marks = _marks(write_csv, tmp_path)
+    original = book.read_bytes()
+    first = stage_exam(book, "Exam 3", marks)
+    approve_staging(book, first["staging_id"])
+    second = stage_exam(book, "Exam 4", marks)
+    approve_staging(book, second["staging_id"])
+    after_second = book.read_bytes()
+    entries = list_history(book)
+    assert [entry["label"] for entry in entries] == [
+        "Before Exam 3 marks were added",
+        "Before Exam 4 marks were added",
+    ]
+    older_checkpoint = entries[0]["checkpoint"]
+    older_file = storage.versions_dir(book) / older_checkpoint
+
+    result = restore_checkpoint(book, older_checkpoint)
+
+    assert book.read_bytes() == original
+    assert result["restored_checkpoint"] == older_checkpoint
+    assert "Restored saved version (Before Exam 3 marks were added)" in result["summary_text"]
+    assert not older_file.exists()
+    new_entries = list_history(book)
+    assert [entry["label"] for entry in new_entries] == [
+        "Before Exam 4 marks were added",
+        "Before restore",
+    ]
+    kept_file = storage.versions_dir(book) / new_entries[-1]["checkpoint"]
+    assert new_entries[-1]["checkpoint"] == result["kept_checkpoint"]
+    assert kept_file.read_bytes() == after_second
+
+    undo_last(book)
+    assert book.read_bytes() == after_second
+
+
+def test_restore_checkpoint_latest_version_acts_like_undo(write_csv, tmp_path):
+    book = _existing_book(tmp_path)
+    marks = _marks(write_csv, tmp_path)
+    original = book.read_bytes()
+    changeset = stage_exam(book, "Exam 3", marks)
+    approve_staging(book, changeset["staging_id"])
+    saved = book.read_bytes()
+    [entry] = list_history(book)
+
+    restore_checkpoint(book, entry["checkpoint"])
+
+    assert book.read_bytes() == original
+    entries = list_history(book)
+    assert len(entries) == 1
+    assert entries[0]["label"] == "Before restore"
+    kept = storage.versions_dir(book) / entries[0]["checkpoint"]
+    assert kept.read_bytes() == saved
+
+
+def test_restore_checkpoint_refuses_missing_tampered_and_unknown(write_csv, tmp_path):
+    book = _existing_book(tmp_path)
+    marks = _marks(write_csv, tmp_path)
+    changeset = stage_exam(book, "Exam 3", marks)
+    approve_staging(book, changeset["staging_id"])
+    saved = book.read_bytes()
+    [entry] = list_history(book)
+    checkpoint_name = entry["checkpoint"]
+    checkpoint_file = storage.versions_dir(book) / checkpoint_name
+
+    with pytest.raises(SheetwrightError) as excinfo:
+        restore_checkpoint(book, "missing.xlsx")
+    assert "No saved version" in str(excinfo.value)
+
+    checkpoint_file.write_bytes(checkpoint_file.read_bytes() + b"tampered")
+    with pytest.raises(SheetwrightError) as excinfo:
+        restore_checkpoint(book, checkpoint_name)
+    assert "has changed; refusing to restore it" in str(excinfo.value)
+    assert book.read_bytes() == saved
+
+    checkpoint_file.unlink()
+    with pytest.raises(SheetwrightError) as excinfo:
+        restore_checkpoint(book, checkpoint_name)
+    assert "Checkpoint file is missing" in str(excinfo.value)
+    assert book.read_bytes() == saved
+
+
+def test_desktop_state_restores_older_history_version(write_csv, tmp_path):
+    book = _existing_book(tmp_path)
+    marks = _marks(write_csv, tmp_path)
+    original = book.read_bytes()
+    state = DesktopState()
+    state.choose_workbook(book)
+    state.choose_marks(marks)
+    state.prepare_preview("Exam 3")
+    state.approve()
+    state.prepare_preview("Exam 4")
+    state.approve()
+    assert len(state.history) == 2
+    older_checkpoint = state.history[0]["checkpoint"]
+
+    state.restore(older_checkpoint)
+
+    assert book.read_bytes() == original
+    assert state.last_result["kind"] == "restored"
+    assert state.changeset is None
+    assert [exam["name"] for exam in state.inspection["exam_columns"]] == ["Quiz 1", "Quiz 2"]
+    assert state.inspection["id_column"] is None
+    assert [entry["label"] for entry in state.history] == [
+        "Before Exam 4 marks were added",
+        "Before restore",
+    ]
+    assert state.can_undo
+
+
+def test_desktop_state_refuses_restore_with_open_preview_and_missing_name(write_csv, tmp_path):
+    book = _existing_book(tmp_path)
+    marks = _marks(write_csv, tmp_path)
+    state = DesktopState()
+    state.choose_workbook(book)
+    state.choose_marks(marks)
+    with pytest.raises(SheetwrightError) as excinfo:
+        state.restore("anything.xlsx")
+    assert "No saved version" in str(excinfo.value)
+    state.prepare_preview("Exam 3")
+    with pytest.raises(SheetwrightError) as excinfo:
+        state.restore("anything.xlsx")
+    assert "already open" in str(excinfo.value)
 
 
 def test_list_visible_sheets_hides_private_sheets(roster, tmp_path):

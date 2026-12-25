@@ -8,6 +8,7 @@ from .engine import (
     inspect_workbook,
     list_history,
     list_visible_sheets,
+    restore_checkpoint,
     stage_exam,
     undo_last,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "inspect_workbook",
     "list_history",
     "list_visible_sheets",
+    "restore_checkpoint",
     "stage_exam",
     "undo_last",
 ]

@@ -36,7 +36,7 @@ After installing with `pip install -e ".[dev]"` from the steps below:
 sheetwright app
 ```
 
-A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file (CSV, Excel, Word `.docx`, or PDF), edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
+A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file (CSV, Excel, Word `.docx`, or PDF), edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. Click **History…** to see earlier saved versions in plain words and restore any of them; your current workbook is saved as a new checkpoint first, so nothing is lost. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
 
 ## Try the prototype (command line)
 
@@ -74,7 +74,7 @@ What is guaranteed in this prototype:
 - `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. `preview` re-displays that staged change without modifying anything.
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
-- `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop; **Discard preview** removes only the staged copy.
+- `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop; **Discard preview** removes only the staged copy, and **History…** lists saved checkpoints and restores any chosen one after keeping the current workbook as a checkpoint. Missing or tampered checkpoints are refused, and restore is blocked while a preview is open.
 - `add` accepts marks from CSV, XLSX, Word `.docx`, and PDF files. Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
 
 ### Marks from Word and PDF

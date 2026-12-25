@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -59,6 +60,14 @@ def _format_names(names: list[str], limit: int = 6) -> str:
     return f"{', '.join(names[:limit])}, and {len(names) - limit} more"
 
 
+def _format_saved_at(value: str) -> str:
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return str(value or "")
+    return moment.strftime("%d %b %Y, %H:%M")
+
+
 class SheetwrightApp:
     def __init__(self, root) -> None:
         self.root = root
@@ -66,6 +75,7 @@ class SheetwrightApp:
         self.dnd_enabled = TkinterDnD is not None and isinstance(root, TkinterDnD.Tk)
         self.exam_var = tk.StringVar(value="")
         self.sheet_var = tk.StringVar(value="")
+        self._history_window = None
         self._build_styles()
         self._build_layout()
         self._enable_drop()
@@ -197,8 +207,15 @@ class SheetwrightApp:
             text="Original workbook stays untouched until you save.",
             style="Footer.TLabel",
         ).pack(side="left")
+        self.history_button = ttk.Button(
+            footer,
+            text="History…",
+            style="Secondary.TButton",
+            command=self._open_history,
+        )
+        self.history_button.pack(side="right")
         self.history_label = ttk.Label(footer, text="No saved versions yet.", style="Footer.TLabel")
-        self.history_label.pack(side="right")
+        self.history_label.pack(side="right", padx=(0, 10))
 
         body = tk.Frame(self.root, bg=PAPER, padx=20, pady=12)
         body.pack(fill="both", expand=True)
@@ -522,6 +539,148 @@ class SheetwrightApp:
         self._set_notice("")
         self._refresh_all()
 
+    def _open_history(self) -> None:
+        if self.state.workbook_path is None or not self.state.history:
+            return
+        if self._history_window is not None:
+            try:
+                if self._history_window.winfo_exists():
+                    self._history_window.lift()
+                    self._history_window.focus_force()
+                    return
+            except tk.TclError:
+                pass
+            self._history_window = None
+
+        window = tk.Toplevel(self.root)
+        self._history_window = window
+        window.title("Sheetwright — Saved versions")
+        window.configure(bg=PAPER)
+        window.transient(self.root)
+        window.minsize(640, 360)
+        window.geometry("780x430")
+
+        header = tk.Frame(window, bg=HEADER, padx=20, pady=12)
+        header.pack(fill="x")
+        ttk.Label(header, text="Saved versions", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text=f"Earlier checkpoints kept for {self.state.workbook_path.name}",
+            style="Tagline.TLabel",
+        ).pack(anchor="w", pady=(1, 0))
+
+        body = tk.Frame(window, bg=PAPER, padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body,
+            text="Restoring saves your current workbook as a new checkpoint first, "
+            "so nothing is lost.",
+            bg=PAPER,
+            fg=MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=720,
+        ).pack(fill="x", pady=(0, 10))
+
+        tree_frame = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        tree_frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(
+            tree_frame,
+            columns=("when", "what"),
+            show="headings",
+            selectmode="browse",
+            height=8,
+        )
+        tree.heading("when", text="Saved", anchor="w")
+        tree.heading("what", text="What this version is", anchor="w")
+        tree.column("when", width=190, anchor="w", stretch=False)
+        tree.column("what", width=520, anchor="w", stretch=True)
+        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        for entry in reversed(self.state.history):
+            tree.insert(
+                "",
+                "end",
+                iid=entry["checkpoint"],
+                values=(
+                    _format_saved_at(entry.get("saved_at", "")),
+                    entry.get("label", "Saved version"),
+                ),
+            )
+
+        actions = tk.Frame(body, bg=PAPER)
+        actions.pack(fill="x", pady=(12, 0))
+
+        def close_window() -> None:
+            try:
+                window.grab_release()
+            except tk.TclError:
+                pass
+            self._history_window = None
+            window.destroy()
+
+        def selected_checkpoint() -> str | None:
+            selection = tree.selection()
+            return selection[0] if selection else None
+
+        def on_select(_event=None) -> None:
+            restore_button.configure(state="normal" if selected_checkpoint() else "disabled")
+
+        def restore_selected(_event=None) -> None:
+            checkpoint_name = selected_checkpoint()
+            if checkpoint_name is None:
+                return
+            when = tree.set(checkpoint_name, "when")
+            what = tree.set(checkpoint_name, "what")
+            confirmed = messagebox.askyesno(
+                "Restore saved version",
+                f"Restore “{what}” from {when}?\n\n"
+                "Your current workbook will be saved as a new checkpoint first, "
+                "so nothing is lost.",
+                parent=window,
+            )
+            if not confirmed:
+                return
+            try:
+                self.state.restore(checkpoint_name)
+            except SheetwrightError as exc:
+                messagebox.showerror("Could not restore saved version", str(exc), parent=window)
+                return
+            close_window()
+            self._set_notice("")
+            self._refresh_all()
+
+        restore_button = ttk.Button(
+            actions,
+            text="Restore selected version",
+            style="Primary.TButton",
+            command=restore_selected,
+            state="disabled",
+        )
+        restore_button.pack(side="left")
+        ttk.Button(
+            actions,
+            text="Close",
+            style="Secondary.TButton",
+            command=close_window,
+        ).pack(side="right")
+        tree.bind("<<TreeviewSelect>>", on_select)
+        tree.bind("<Double-1>", restore_selected)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+
+        window.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - 780) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - 430) // 2)
+        window.geometry(f"780x430+{x}+{y}")
+        try:
+            window.grab_set()
+        except tk.TclError:
+            pass
+        tree.focus_set()
+
     def _on_workbook_drop(self, event):
         paths = self._drop_paths(event)
         workbook = next((p for p in paths if Path(p).suffix.lower() == ".xlsx"), None)
@@ -691,6 +850,12 @@ class SheetwrightApp:
         elif result["kind"] == "undone":
             self.summary_label.configure(text=result["summary_text"], style="Success.TLabel")
             self.detail_label.configure(text="The workbook is back to its previous saved version.")
+        elif result["kind"] == "restored":
+            self.summary_label.configure(text=result["summary_text"], style="Success.TLabel")
+            self.detail_label.configure(
+                text="The workbook is back to that saved version. Your previous workbook "
+                "was kept as a checkpoint, so you can undo this too."
+            )
         else:
             self.summary_label.configure(text="Preview discarded.", style="Summary.TLabel")
             self.detail_label.configure(
@@ -731,6 +896,10 @@ class SheetwrightApp:
         else:
             history_text = f"{len(history)} saved versions"
         self.history_label.configure(text=history_text)
+        can_view_history = bool(
+            not preview_open and self.state.workbook_path is not None and history
+        )
+        self.history_button.configure(state="normal" if can_view_history else "disabled")
 
 
 def run_app() -> int:
