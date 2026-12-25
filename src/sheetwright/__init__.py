@@ -2,6 +2,7 @@
 
 from .engine import (
     approve_staging,
+    classify_input,
     discard_staging,
     get_staged_preview,
     init_gradebook,
@@ -18,6 +19,7 @@ __all__ = [
     "ConflictError",
     "SheetwrightError",
     "approve_staging",
+    "classify_input",
     "discard_staging",
     "get_staged_preview",
     "init_gradebook",

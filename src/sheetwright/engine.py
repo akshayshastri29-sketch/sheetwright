@@ -26,6 +26,7 @@ from .table import (
 )
 
 _XLSX_SUFFIX = ".xlsx"
+_INTAKE_SUFFIXES = frozenset({".csv", ".xlsx", ".docx", ".pdf"})
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _CELL_RE = re.compile(r"[A-Z]{1,3}[1-9][0-9]*")
 _COLUMN_RE = re.compile(r"[A-Z]{1,3}")
@@ -59,17 +60,8 @@ def _remove_checkpoint_file(workbook_path: Path, checkpoint_name: str) -> None:
         pass
 
 
-def init_gradebook(roster_path, out_path) -> dict:
-    """Create the baseline workbook from a roster CSV/XLSX."""
-    roster_path = _require_file(Path(roster_path), "Roster file")
-    out_path = Path(out_path)
-    if out_path.suffix.lower() != _XLSX_SUFFIX:
-        raise SheetwrightError("The gradebook must be saved as an .xlsx file.")
-    if out_path.exists():
-        raise SheetwrightError(
-            f"{out_path.name} already exists. "
-            "Choose a new name so the original is never overwritten."
-        )
+def _parse_roster(roster_path: Path) -> list[dict[str, str]]:
+    """Read and validate a roster table into student id/name pairs."""
     headers, rows = read_table(roster_path)
     id_idx, name_idx = find_identity_columns(headers)
     if name_idx is None:
@@ -102,6 +94,21 @@ def init_gradebook(roster_path, out_path) -> dict:
         students.append({"id": student_id, "name": name})
     if not students:
         raise SheetwrightError("Roster file has no student rows.")
+    return students
+
+
+def init_gradebook(roster_path, out_path) -> dict:
+    """Create the baseline workbook from a roster CSV/XLSX."""
+    roster_path = _require_file(Path(roster_path), "Roster file")
+    out_path = Path(out_path)
+    if out_path.suffix.lower() != _XLSX_SUFFIX:
+        raise SheetwrightError("The gradebook must be saved as an .xlsx file.")
+    if out_path.exists():
+        raise SheetwrightError(
+            f"{out_path.name} already exists. "
+            "Choose a new name so the original is never overwritten."
+        )
+    students = _parse_roster(roster_path)
     try:
         workbook.build_gradebook(students, out_path)
     except OSError as exc:
@@ -110,6 +117,103 @@ def init_gradebook(roster_path, out_path) -> dict:
         "path": str(out_path),
         "students": len(students),
         "summary_text": f"Created {out_path.name} with {len(students)} students.",
+    }
+
+
+def _is_roster_table(path: Path) -> bool:
+    """True when a table has a name column and no column of mark-like values."""
+    try:
+        headers, rows = read_table(path)
+    except SheetwrightError:
+        return False
+    id_idx, name_idx = find_identity_columns(headers)
+    if name_idx is None:
+        return False
+    identity = {index for index in (id_idx, name_idx) if index is not None}
+    for row in rows:
+        for index, value in enumerate(row):
+            if index in identity or value is None:
+                continue
+            try:
+                mark = parse_mark(value)
+            except ValueError:
+                continue
+            if mark is not None:
+                return False
+    return True
+
+
+def classify_input(path) -> dict:
+    """Work out whether a file is a gradebook, a marks file, or a class roster."""
+    path = _require_file(Path(path), "File")
+    suffix = path.suffix.lower()
+    if suffix not in _INTAKE_SUFFIXES:
+        raise SheetwrightError(
+            f"Unsupported file type '{suffix or '(none)'}'. Use .csv, .xlsx, .docx, or .pdf."
+        )
+    if suffix == _XLSX_SUFFIX:
+        sheets = list_visible_sheets(path)
+        try:
+            inspection = inspect_workbook(path)
+        except SheetwrightError as exc:
+            if "several sheets that look like gradebooks" in str(exc):
+                return {
+                    "kind": "gradebook",
+                    "path": str(path),
+                    "name": path.name,
+                    "needs_sheet_choice": True,
+                    "visible_sheets": sheets,
+                    "single_exam_sheet": False,
+                    "message": (
+                        f"{path.name} looks like a gradebook with more than one sheet. "
+                        "Choose the right sheet in the Gradebook step."
+                    ),
+                }
+            gradebook_error = exc
+        else:
+            single_exam = (
+                len(inspection["exam_columns"]) == 1 and inspection["average_column"] is None
+            )
+            return {
+                "kind": "gradebook",
+                "path": str(path),
+                "name": path.name,
+                "needs_sheet_choice": False,
+                "sheet": inspection["sheet"],
+                "student_count": inspection["student_count"],
+                "single_exam_sheet": single_exam,
+                "message": (
+                    f"{path.name} looks like a gradebook "
+                    f"({inspection['student_count']} students on sheet '{inspection['sheet']}')."
+                ),
+            }
+        if _is_roster_table(path):
+            students = _parse_roster(path)
+            return {
+                "kind": "roster",
+                "path": str(path),
+                "name": path.name,
+                "student_count": len(students),
+                "message": f"{path.name} looks like a class roster ({len(students)} students).",
+            }
+        raise SheetwrightError(f"{path.name} is not a gradebook or class roster. {gradebook_error}")
+
+    if _is_roster_table(path):
+        students = _parse_roster(path)
+        return {
+            "kind": "roster",
+            "path": str(path),
+            "name": path.name,
+            "student_count": len(students),
+            "message": f"{path.name} looks like a class roster ({len(students)} students).",
+        }
+    _headers, rows = read_table(path)
+    return {
+        "kind": "marks",
+        "path": str(path),
+        "name": path.name,
+        "row_count": len(rows),
+        "message": f"{path.name} looks like a marks file ({len(rows)} rows).",
     }
 
 
