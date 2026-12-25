@@ -75,7 +75,11 @@ class SheetwrightApp:
         self.dnd_enabled = TkinterDnD is not None and isinstance(root, TkinterDnD.Tk)
         self.exam_var = tk.StringVar(value="")
         self.sheet_var = tk.StringVar(value="")
+        self.mark_var = tk.StringVar(value="")
         self._history_window = None
+        self._preview_rows: dict[str, dict] = {}
+        self._preview_values: dict[str, object] = {}
+        self._selected_preview_student: str | None = None
         self._build_styles()
         self._build_layout()
         self._enable_drop()
@@ -428,22 +432,63 @@ class SheetwrightApp:
         self.detail_label.grid(row=1, column=0, sticky="w", pady=(3, 0))
 
         self.marks_frame = tk.Frame(self.review_content, bg=CARD)
+        edit_bar = tk.Frame(self.marks_frame, bg=CARD)
+        edit_bar.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Label(edit_bar, text="Edit mark", style="Meta.TLabel").pack(side="left")
+        self.edit_student_label = ttk.Label(
+            edit_bar, text="Select a student row", style="Path.TLabel"
+        )
+        self.edit_student_label.pack(side="left", padx=(8, 8))
+        self.mark_entry = ttk.Entry(
+            edit_bar,
+            textvariable=self.mark_var,
+            width=9,
+            font=("Segoe UI", 10),
+            state="disabled",
+        )
+        self.mark_entry.pack(side="left")
+        self.mark_entry.bind("<Return>", lambda _event: self._on_save_mark())
+        self.save_mark_button = ttk.Button(
+            edit_bar,
+            text="Save mark",
+            style="Secondary.TButton",
+            command=self._on_save_mark,
+            state="disabled",
+        )
+        self.save_mark_button.pack(side="left", padx=(8, 0))
+        self.clear_mark_button = ttk.Button(
+            edit_bar,
+            text="Clear mark",
+            style="Secondary.TButton",
+            command=self._on_clear_mark,
+            state="disabled",
+        )
+        self.clear_mark_button.pack(side="left", padx=(6, 0))
+        ttk.Label(
+            edit_bar,
+            text="Select any student to correct, add, or clear a mark before saving.",
+            style="Meta.TLabel",
+        ).pack(side="left", padx=(10, 0))
         self.marks_tree = ttk.Treeview(
             self.marks_frame,
-            columns=("student", "mark", "cell"),
+            columns=("student", "before", "mark", "cell"),
             show="headings",
-            height=4,
+            height=5,
+            selectmode="browse",
         )
         self.marks_tree.heading("student", text="Student", anchor="w")
-        self.marks_tree.heading("mark", text="Mark", anchor="center")
+        self.marks_tree.heading("before", text="Before", anchor="center")
+        self.marks_tree.heading("mark", text="Mark now", anchor="center")
         self.marks_tree.heading("cell", text="Cell", anchor="center")
-        self.marks_tree.column("student", width=420, anchor="w", stretch=True)
-        self.marks_tree.column("mark", width=120, anchor="center", stretch=False)
-        self.marks_tree.column("cell", width=90, anchor="center", stretch=False)
+        self.marks_tree.column("student", width=320, anchor="w", stretch=True)
+        self.marks_tree.column("before", width=80, anchor="center", stretch=False)
+        self.marks_tree.column("mark", width=140, anchor="center", stretch=False)
+        self.marks_tree.column("cell", width=70, anchor="center", stretch=False)
         scroll = ttk.Scrollbar(self.marks_frame, orient="vertical", command=self.marks_tree.yview)
         self.marks_tree.configure(yscrollcommand=scroll.set)
         self.marks_tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        self.marks_tree.bind("<<TreeviewSelect>>", self._preview_row_selected)
         self.marks_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
         self.marks_frame.grid_remove()
 
@@ -944,41 +989,14 @@ class SheetwrightApp:
     def _refresh_review(self) -> None:
         changeset = self.state.changeset
         self.marks_tree.delete(*self.marks_tree.get_children())
+        self._preview_rows = {}
+        self._preview_values = {}
         if changeset is not None:
-            self.summary_label.configure(text=changeset["summary_text"], style="Summary.TLabel")
-            detail = (
-                f"Sheet: {changeset['sheet']} — new exam '{changeset['exam']}' "
-                f"in column {changeset['exam_column']}."
-            )
-            avg_col = changeset.get("average_column")
-            if avg_col:
-                detail += f" Average column {avg_col} will include it."
-            self.detail_label.configure(text=detail)
-            rows = changeset.get("changes", [])
-            if rows:
-                for change in rows:
-                    old = change.get("old")
-                    mark = str(change["new"]) if old is None else f"{old} → {change['new']}"
-                    self.marks_tree.insert(
-                        "",
-                        "end",
-                        values=(change["student_name"], mark, change["cell"]),
-                    )
-                self.marks_frame.grid()
-            else:
-                self.marks_frame.grid_remove()
-            warnings = changeset.get("warnings", [])
-            if warnings:
-                self.notes_label.configure(
-                    text="Notes:\n" + "\n".join(f"• {warning}" for warning in warnings)
-                )
-                self.notes_label.grid()
-            else:
-                self.notes_label.grid_remove()
-            self.working_label.configure(text=f"Working copy: {changeset['staging_workbook']}")
-            self.working_label.grid()
+            self._show_exam_preview(changeset)
             return
 
+        self._selected_preview_student = None
+        self._sync_edit_bar()
         self.marks_frame.grid_remove()
         self.notes_label.grid_remove()
         self.working_label.grid_remove()
@@ -1017,6 +1035,138 @@ class SheetwrightApp:
             self.detail_label.configure(
                 text="The staged copy was removed. Your original workbook is unchanged."
             )
+
+    def _show_exam_preview(self, changeset: dict) -> None:
+        self.summary_label.configure(text=changeset["summary_text"], style="Summary.TLabel")
+        action = changeset.get("exam_action", "add")
+        if action == "update":
+            detail = (
+                f"Sheet: {changeset['sheet']} — updating existing exam '{changeset['exam']}' "
+                f"in column {changeset['exam_column']}."
+            )
+        else:
+            detail = (
+                f"Sheet: {changeset['sheet']} — new exam '{changeset['exam']}' "
+                f"in column {changeset['exam_column']}."
+            )
+            avg_col = changeset.get("average_column")
+            if avg_col:
+                detail += f" Average column {avg_col} will include it."
+        detail += " Click any student row below to fix, add, or clear a mark."
+        self.detail_label.configure(text=detail)
+
+        inspection = self.state.inspection
+        students = inspection["students"] if inspection is not None else []
+        changes = changeset.get("changes", [])
+        changes_by_cell = {change["cell"]: change for change in changes}
+        preview_marks = changeset.get("preview_marks") or {}
+        exam_col = changeset["exam_column"]
+        for student in students:
+            cell = f"{exam_col}{student['row']}"
+            change = changes_by_cell.get(cell)
+            if student["id"] in preview_marks:
+                final = preview_marks[student["id"]]
+            elif change is not None:
+                final = change["new"]
+            else:
+                final = None
+            old = change.get("old") if change is not None else None
+            before = "—" if old is None else str(old)
+            if final is None:
+                mark_text = "(blank)"
+            elif old is not None and old != final:
+                mark_text = f"{old} → {final}"
+            else:
+                mark_text = str(final)
+            iid = f"row-{student['row']}"
+            self.marks_tree.insert(
+                "", "end", iid=iid, values=(student["name"], before, mark_text, cell)
+            )
+            self._preview_rows[iid] = {
+                "student_id": student["id"],
+                "name": student["name"],
+                "cell": cell,
+            }
+            self._preview_values[iid] = final
+
+        selected_iid = next(
+            (
+                iid
+                for iid, info in self._preview_rows.items()
+                if info["student_id"] == self._selected_preview_student
+            ),
+            None,
+        )
+        if selected_iid is not None:
+            self.marks_tree.selection_set(selected_iid)
+            self.marks_tree.focus(selected_iid)
+            self._selected_preview_student = self._preview_rows[selected_iid]["student_id"]
+        else:
+            self._selected_preview_student = None
+        self._sync_edit_bar()
+
+        warnings = changeset.get("warnings", [])
+        if warnings:
+            self.notes_label.configure(
+                text="Notes:\n" + "\n".join(f"• {warning}" for warning in warnings)
+            )
+            self.notes_label.grid()
+        else:
+            self.notes_label.grid_remove()
+        self.working_label.configure(text=f"Working copy: {changeset['staging_workbook']}")
+        self.working_label.grid()
+        self.marks_frame.grid()
+
+    def _preview_row_selected(self, _event=None) -> None:
+        selection = self.marks_tree.selection()
+        if selection and selection[0] in self._preview_rows:
+            self._selected_preview_student = self._preview_rows[selection[0]]["student_id"]
+        else:
+            self._selected_preview_student = None
+        self._sync_edit_bar()
+
+    def _sync_edit_bar(self) -> None:
+        selected_iid = next(
+            (
+                iid
+                for iid, info in self._preview_rows.items()
+                if info["student_id"] == self._selected_preview_student
+            ),
+            None,
+        )
+        preview_open = self.state.changeset is not None
+        if not preview_open or selected_iid is None:
+            self.edit_student_label.configure(text="Select a student row")
+            self.mark_var.set("")
+            self.mark_entry.configure(state="disabled")
+            self.save_mark_button.configure(state="disabled")
+            self.clear_mark_button.configure(state="disabled")
+            return
+        info = self._preview_rows[selected_iid]
+        value = self._preview_values.get(selected_iid)
+        self.edit_student_label.configure(text=info["name"])
+        self.mark_var.set("" if value is None else str(value))
+        self.mark_entry.configure(state="normal")
+        self.save_mark_button.configure(state="normal")
+        self.clear_mark_button.configure(state="normal" if value is not None else "disabled")
+
+    def _on_save_mark(self) -> None:
+        if self._selected_preview_student is None or self.state.changeset is None:
+            return
+        try:
+            self.state.edit_mark(self._selected_preview_student, self.mark_var.get())
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _on_clear_mark(self) -> None:
+        if self._selected_preview_student is None or self.state.changeset is None:
+            return
+        self.mark_var.set("")
+        self._on_save_mark()
 
     def _update_controls(self) -> None:
         preview_open = self.state.has_open_preview
