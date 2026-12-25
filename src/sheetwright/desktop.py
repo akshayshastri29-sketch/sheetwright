@@ -133,6 +133,17 @@ class DesktopState:
         self.last_result = None
         return changeset
 
+    def edit_mark(self, student_id, value) -> dict:
+        """Change, add, or clear one mark in the open preview."""
+        if self.workbook_path is None or self.changeset is None:
+            raise SheetwrightError("There is no preview to edit. Click Preview changes first.")
+        updated = engine.edit_staged_mark(
+            self.workbook_path, self.changeset["staging_id"], student_id, value
+        )
+        self.changeset = updated
+        self.last_result = None
+        return updated
+
     def approve(self) -> dict:
         """Save the open preview and refresh inspection and history."""
         if self.workbook_path is None:

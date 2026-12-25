@@ -743,7 +743,13 @@ def validate_staged(
                 cell_ref = change.get("cell")
                 if not isinstance(cell_ref, str):
                     raise SheetwrightError("Staged preview has an invalid mark entry.")
-                if ws[cell_ref].value != change.get("new"):
+                expected = change.get("new")
+                if expected is None:
+                    if ws[cell_ref].value is not None:
+                        raise SheetwrightError(
+                            f"Staged workbook does not match the preview at cell {cell_ref}."
+                        )
+                elif ws[cell_ref].value != expected:
                     raise SheetwrightError(
                         f"Staged workbook does not match the preview at cell {cell_ref}."
                     )
