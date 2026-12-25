@@ -274,6 +274,7 @@ def _layout_from_ws(ws, workbook_name: str = "workbook") -> dict:
         "exam_cols": exam_cols,
         "students": students,
         "id_source": "workbook",
+        "id_hidden": bool(ws.column_dimensions[get_column_letter(id_col)].hidden),
     }
 
 
@@ -467,6 +468,11 @@ def _existing_layout_from_ws(ws, workbook_name: str) -> dict:
         "exam_cols": exam_cols,
         "students": students,
         "id_source": "workbook" if id_col is not None else "generated",
+        "id_hidden": (
+            bool(ws.column_dimensions[get_column_letter(id_col)].hidden)
+            if id_col is not None
+            else None
+        ),
         "last_col": last_col,
     }
 

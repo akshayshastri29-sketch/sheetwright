@@ -20,6 +20,71 @@ def _format_saved_at(value: str) -> str:
     return moment.strftime("%d %b %Y, %H:%M")
 
 
+def _format_names(names: list[str], limit: int = 8) -> str:
+    if len(names) <= limit:
+        return ", ".join(names)
+    return f"{', '.join(names[:limit])}, and {len(names) - limit} more"
+
+
+def _print_inspection(summary: dict) -> None:
+    layout = "Sheetwright gradebook" if summary["kind"] == "generated" else "existing gradebook"
+    names = [student["name"] for student in summary["students"]]
+    print(f"Workbook: {summary['workbook_name']}")
+    print(f"Sheet: {summary['sheet']}")
+    print(f"Layout: {layout}")
+    print(f"Students: {summary['student_count']} ({_format_names(names)})")
+    exams = summary["exam_columns"]
+    if exams:
+        exam_text = ", ".join(f"{exam['name']} (column {exam['column']})" for exam in exams)
+    else:
+        exam_text = "none yet"
+    print(f"Existing exams: {exam_text}")
+    avg_col = summary["average_column"]
+    if avg_col:
+        print(f"Average column: {avg_col} (simple AVERAGE formula)")
+    else:
+        print("Average column: none")
+    id_col = summary["id_column"]
+    if id_col:
+        visibility = "hidden" if summary.get("id_hidden") else "visible"
+        print(f"Student ID column: {id_col} ({visibility})")
+    else:
+        print("Student ID column: none yet — a hidden one will be added when you add an exam")
+
+
+def _print_staged_preview(changeset: dict, workbook_arg: str, heading: str = "Preview") -> None:
+    print(f"{heading}: {changeset['summary_text']}")
+    print(
+        f"Sheet: {changeset['sheet']} — new exam '{changeset['exam']}' "
+        f"in column {changeset['exam_column']}"
+    )
+    avg_col = changeset.get("average_column")
+    if avg_col:
+        print(f"Average column: {avg_col} (formulas will include {changeset['exam']})")
+    changes = changeset.get("changes", [])
+    if changes:
+        print(f"Marks to add ({len(changes)}):")
+        for change in changes:
+            old = change.get("old")
+            if old is None:
+                print(f"  {change['student_name']} — {change['new']} (cell {change['cell']})")
+            else:
+                print(
+                    f"  {change['student_name']} — {old} → {change['new']} (cell {change['cell']})"
+                )
+    warnings = changeset.get("warnings", [])
+    if warnings:
+        print("Notes:")
+        for warning in warnings:
+            print(f"  {warning}")
+    print(f"Original untouched: {workbook_arg}")
+    print(f"Working copy: {changeset['staging_workbook']}")
+    print(
+        f"Approve with: sheetwright approve --workbook {workbook_arg} "
+        f"--staging {changeset['staging_id']}"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sheetwright",
@@ -32,6 +97,14 @@ def build_parser() -> argparse.ArgumentParser:
     init_cmd.add_argument("--roster", required=True, help="Roster CSV or XLSX file.")
     init_cmd.add_argument("--out", required=True, help="New workbook path to create.")
 
+    inspect_cmd = sub.add_parser("inspect", help="Show the gradebook layout Sheetwright detects.")
+    inspect_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
+    inspect_cmd.add_argument(
+        "--sheet",
+        default=None,
+        help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
+    )
+
     add_cmd = sub.add_parser("add", help="Stage a new exam from a marks file.")
     add_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
     add_cmd.add_argument("--exam", required=True, help="Name of the exam to add.")
@@ -41,6 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
     )
+
+    preview_cmd = sub.add_parser("preview", help="Show a staged change in plain English.")
+    preview_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
+    preview_cmd.add_argument("--staging", required=True, help="Staging id printed by add.")
 
     approve_cmd = sub.add_parser("approve", help="Save the reviewed working copy.")
     approve_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
@@ -61,17 +138,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             result = engine.init_gradebook(args.roster, args.out)
             print(result["summary_text"])
+        elif args.command == "inspect":
+            summary = engine.inspect_workbook(args.workbook, args.sheet)
+            _print_inspection(summary)
         elif args.command == "add":
             changeset = engine.stage_exam(args.workbook, args.exam, args.marks, args.sheet)
-            print(f"Staged: {changeset['summary_text']}")
-            for warning in changeset.get("warnings", []):
-                print(f"Note: {warning}")
-            print(f"Original untouched: {args.workbook}")
-            print(f"Working copy: {changeset['staging_workbook']}")
-            print(
-                f"Approve with: sheetwright approve --workbook {args.workbook} "
-                f"--staging {changeset['staging_id']}"
-            )
+            _print_staged_preview(changeset, args.workbook, heading="Staged")
+        elif args.command == "preview":
+            changeset = engine.get_staged_preview(args.workbook, args.staging)
+            _print_staged_preview(changeset, args.workbook)
         elif args.command == "approve":
             result = engine.approve_staging(args.workbook, args.staging)
             print(f"Saved: {result['summary_text']}")
