@@ -4,7 +4,7 @@
 
 Sheetwright is a local-first Windows app for professors and anyone else who lives in spreadsheets. Drop in a file, snap a photo, or just speak — and get back a tidy Excel workbook in the layout you already use, faster than typing it by hand.
 
-> **Status:** early prototype. The file-based core loop works through a command-line interface; the Windows app, installer, and voice/file readers are not built yet.
+> **Status:** early prototype. The file-based core loop works through a command-line interface and a local Tkinter desktop shell; the packaged Windows installer and voice/file readers are not built yet.
 
 ## What it will do
 
@@ -27,6 +27,16 @@ Sheetwright is a local-first Windows app for professors and anyone else who live
 - `Sheetwright.xlsx` — a tiny synthetic gradebook used as a sample file. All names are fictional.
 - `src/sheetwright/` — the core-loop prototype and its `sheetwright` command-line interface.
 - `tests/` — synthetic tests for the core loop and safety checks.
+
+## Open the desktop app
+
+After installing with `pip install -e ".[dev]"` from the steps below:
+
+```powershell
+sheetwright app
+```
+
+A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file, edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
 
 ## Try the prototype (command line)
 
@@ -64,6 +74,7 @@ What is guaranteed in this prototype:
 - `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. `preview` re-displays that staged change without modifying anything.
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
+- `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop; **Discard preview** removes only the staged copy.
 - Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
 
 ### Existing gradebooks

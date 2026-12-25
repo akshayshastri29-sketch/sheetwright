@@ -492,6 +492,19 @@ def _inspect_wb(wb, workbook_name: str, sheet_name: str | None = None) -> dict:
     return _existing_layout_from_ws(ws, workbook_name)
 
 
+def visible_sheet_names(path: Path) -> list[str]:
+    """Return the names of visible worksheets in a workbook."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path, read_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open workbook {path.name}: {exc}") from exc
+    try:
+        return [ws.title for ws in wb.worksheets if ws.sheet_state == "visible"]
+    finally:
+        wb.close()
+
+
 def inspect_gradebook(path: Path, sheet_name: str | None = None) -> dict:
     """Open a workbook and return its gradebook layout and students."""
     path = Path(path)

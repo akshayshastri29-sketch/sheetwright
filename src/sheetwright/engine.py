@@ -113,6 +113,12 @@ def init_gradebook(roster_path, out_path) -> dict:
     }
 
 
+def list_visible_sheets(workbook_path) -> list[str]:
+    """List visible worksheets so a caller can ask the user which one to use."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    return workbook.visible_sheet_names(workbook_path)
+
+
 def inspect_workbook(workbook_path, sheet_name: str | None = None) -> dict:
     """Describe a gradebook's detected layout and students without changing it."""
     workbook_path = _require_xlsx(workbook_path, "Workbook")
@@ -416,6 +422,27 @@ def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) 
     return changeset
 
 
+def discard_staging(workbook_path, staging_id: str) -> dict:
+    """Remove only a staged working copy; the original workbook is never touched."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    staging_folder = storage.staging_dir(workbook_path, staging_id)
+    if not staging_folder.exists():
+        raise SheetwrightError(f"No staged change '{staging_id}' found for {workbook_path.name}.")
+    try:
+        shutil.rmtree(staging_folder)
+    except OSError as exc:
+        raise SheetwrightError(f"Could not discard staged change '{staging_id}': {exc}") from exc
+    try:
+        storage.staging_root(workbook_path).rmdir()
+    except OSError:
+        pass
+    return {
+        "path": str(workbook_path),
+        "staging_id": staging_id,
+        "summary_text": "Preview discarded. Original workbook unchanged.",
+    }
+
+
 def get_staged_preview(workbook_path, staging_id: str) -> dict:
     """Return a staged change for display, leaving the workbook and staging copy alone."""
     workbook_path = _require_xlsx(workbook_path, "Workbook")
@@ -506,6 +533,10 @@ def approve_staging(workbook_path, staging_id: str) -> dict:
 
     storage.delete_checkpoints(workbook_path, removed)
     shutil.rmtree(staging_folder, ignore_errors=True)
+    try:
+        storage.staging_root(workbook_path).rmdir()
+    except OSError:
+        pass
     return {
         "path": str(workbook_path),
         "staging_id": staging_id,

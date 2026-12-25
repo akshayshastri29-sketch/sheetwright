@@ -2,10 +2,12 @@
 
 from .engine import (
     approve_staging,
+    discard_staging,
     get_staged_preview,
     init_gradebook,
     inspect_workbook,
     list_history,
+    list_visible_sheets,
     stage_exam,
     undo_last,
 )
@@ -15,10 +17,12 @@ __all__ = [
     "ConflictError",
     "SheetwrightError",
     "approve_staging",
+    "discard_staging",
     "get_staged_preview",
     "init_gradebook",
     "inspect_workbook",
     "list_history",
+    "list_visible_sheets",
     "stage_exam",
     "undo_last",
 ]
