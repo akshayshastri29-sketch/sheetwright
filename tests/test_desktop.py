@@ -45,6 +45,8 @@ def _marks(write_csv, tmp_path, name="exam3.csv"):
 def test_suggested_exam_name_from_file_name():
     assert suggested_exam_name("exam_3-final.csv") == "exam 3 final"
     assert suggested_exam_name("Midterm.xlsx") == "Midterm"
+    assert suggested_exam_name("exam_3-final.docx") == "exam 3 final"
+    assert suggested_exam_name("Exam 3.pdf") == "Exam 3"
 
 
 def test_desktop_state_preview_discard_leaves_workbook_untouched(write_csv, tmp_path):

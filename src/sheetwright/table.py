@@ -1,15 +1,46 @@
-"""Reading CSV/XLSX tables and normalising cell values."""
+"""Reading CSV/XLSX/DOCX/PDF tables and normalising cell values."""
 
 from __future__ import annotations
 
 import csv
 import io
 import math
+import re
 from pathlib import Path
 
 from openpyxl import load_workbook
 
 from .errors import SheetwrightError
+
+_LINE_MARK_RE = re.compile(
+    r"^(?P<name>.+?)(?:(?:\s*[,;:=]\s*)|(?:\s+[-–—]\s+)|(?:\s+))"
+    r"(?P<mark>-?\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?)?$"
+)
+_IGNORED_LINE_PREFIXES = (
+    "exam",
+    "quiz",
+    "test",
+    "midterm",
+    "final",
+    "assignment",
+    "marks",
+    "page",
+    "total",
+    "average",
+    "class average",
+    "overall average",
+    "mean",
+    "median",
+    "highest",
+    "lowest",
+    "date",
+    "semester",
+    "term",
+    "section",
+    "subject",
+    "report",
+    "sheetwright",
+)
 
 ID_HEADER_ALIASES = frozenset(
     {
@@ -118,8 +149,146 @@ def _read_csv(path: Path) -> list[list[object]]:
     return [list(row) for row in csv.reader(io.StringIO(text), dialect)]
 
 
+def _is_ignored_line_name(name: str) -> bool:
+    key = norm_header(name)
+    for prefix in _IGNORED_LINE_PREFIXES:
+        if key == prefix or key.startswith(prefix + " "):
+            return True
+    return False
+
+
+def _parse_mark_lines(lines: list[str]) -> list[list[object]]:
+    rows: list[list[object]] = []
+    for raw_line in lines:
+        line = raw_line.strip()
+        line = re.sub(r"^[\u2022\u2023\u25e6*]\s+", "", line)
+        line = re.sub(r"^[-\u2013\u2014]\s+", "", line)
+        if not line:
+            continue
+        match = _LINE_MARK_RE.match(line)
+        if match is None:
+            continue
+        name = clean_text(match.group("name")).strip(" ,;:-–—")
+        mark = match.group("mark")
+        if not name or _is_ignored_line_name(name):
+            continue
+        rows.append([name, mark])
+    return rows
+
+
+def _document_marks_error(path: Path) -> SheetwrightError:
+    return SheetwrightError(
+        f"Could not find student marks in {path.name}. Use a table with a Student/Name "
+        "column and a mark column, or one line per student like 'Alice 88'."
+    )
+
+
+def _lines_to_rows(path: Path, lines: list[str]) -> list[list[object]]:
+    rows = _parse_mark_lines(lines)
+    if not rows:
+        raise _document_marks_error(path)
+    return [["Student", "Mark"], *rows]
+
+
+def _docx_table_rows(table) -> list[list[object]]:
+    rows: list[list[object]] = []
+    for row in table.rows:
+        cells: list[object] = []
+        for cell in row.cells:
+            text = clean_text(cell.text)
+            cells.append(text if text else None)
+        while cells and cells[-1] is None:
+            cells.pop()
+        if any(cell is not None for cell in cells):
+            rows.append(cells)
+    return rows
+
+
+def _read_docx(path: Path) -> list[list[object]]:
+    try:
+        from docx import Document
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError("Word document reading is not available.") from exc
+    try:
+        document = Document(str(path))
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open Word document {path.name}: {exc}") from exc
+
+    tables = [_docx_table_rows(table) for table in document.tables]
+    tables = [rows for rows in tables if rows]
+    candidates: list[list[list[object]]] = []
+    for rows in tables:
+        if len(rows) < 2:
+            continue
+        headers = [clean_text(value) for value in rows[0]]
+        id_idx, name_idx = find_identity_columns(headers)
+        if id_idx is not None or name_idx is not None:
+            candidates.append(rows)
+    if len(candidates) > 1:
+        raise SheetwrightError(
+            f"{path.name} has several tables that look like marks tables. "
+            "Keep one marks table and try again."
+        )
+    if candidates:
+        return candidates[0]
+    usable = [rows for rows in tables if len(rows) >= 2 and len(rows[0]) >= 2]
+    if len(usable) == 1:
+        return usable[0]
+    if len(usable) > 1:
+        raise SheetwrightError(
+            f"{path.name} has several tables, and none has a Student/Name header. "
+            "Keep one marks table or add a Student/Name column."
+        )
+    lines = [clean_text(paragraph.text) for paragraph in document.paragraphs]
+    return _lines_to_rows(path, [line for line in lines if line])
+
+
+def _read_pdf(path: Path) -> list[list[object]]:
+    try:
+        from pypdf import PdfReader
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError("PDF reading is not available.") from exc
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted:
+            unlocked = False
+            try:
+                unlocked = bool(reader.decrypt(""))
+            except Exception:  # noqa: BLE001
+                unlocked = False
+            if not unlocked:
+                raise SheetwrightError(
+                    f"{path.name} is password-protected. Save an unlocked copy and try again."
+                )
+        page_count = len(reader.pages)
+    except SheetwrightError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open PDF {path.name}: {exc}") from exc
+
+    for layout in (True, False):
+        lines: list[str] = []
+        for page_index in range(page_count):
+            try:
+                page = reader.pages[page_index]
+                if layout:
+                    try:
+                        text = page.extract_text(extraction_mode="layout") or ""
+                    except Exception:  # noqa: BLE001
+                        text = ""
+                else:
+                    text = page.extract_text() or ""
+            except Exception:  # noqa: BLE001
+                text = ""
+            lines.extend(text.splitlines())
+        rows = _parse_mark_lines(lines)
+        if rows:
+            return [["Student", "Mark"], *rows]
+    raise _document_marks_error(path)
+
+
 def read_table(path: Path) -> tuple[list[str], list[list[object]]]:
-    """Read the first sheet (or CSV table) into headers plus data rows."""
+    """Read the first sheet (or CSV/Word/PDF table) into headers plus data rows."""
     path = Path(path)
     if not path.exists():
         raise SheetwrightError(f"File not found: {path}")
@@ -136,8 +305,14 @@ def read_table(path: Path) -> tuple[list[str], list[list[object]]]:
             raw = [list(row) for row in ws.iter_rows(values_only=True)]
         finally:
             wb.close()
+    elif suffix == ".docx":
+        raw = _read_docx(path)
+    elif suffix == ".pdf":
+        raw = _read_pdf(path)
     else:
-        raise SheetwrightError(f"Unsupported file type '{suffix or '(none)'}'. Use .csv or .xlsx.")
+        raise SheetwrightError(
+            f"Unsupported file type '{suffix or '(none)'}'. Use .csv, .xlsx, .docx, or .pdf."
+        )
 
     rows: list[list[object]] = []
     for raw_row in raw:

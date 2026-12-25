@@ -267,9 +267,9 @@ class SheetwrightApp:
         card = self.marks_card
         ttk.Label(card, text="2 · Marks & exam", style="CardTitle.TLabel").pack(anchor="w")
         hint = (
-            "Drop a CSV or .xlsx file here or choose one."
+            "Drop a CSV, .xlsx, .docx, or .pdf file here or choose one."
             if self.dnd_enabled
-            else "Choose the marks CSV or .xlsx file."
+            else "Choose the marks CSV, Excel, Word, or PDF file."
         )
         self.marks_hint = ttk.Label(
             card, text=hint, style="Body.TLabel", wraplength=360, justify="left"
@@ -452,9 +452,11 @@ class SheetwrightApp:
         path = filedialog.askopenfilename(
             title="Choose marks file",
             filetypes=[
-                ("Marks files", "*.csv *.xlsx"),
+                ("Marks files", "*.csv *.xlsx *.docx *.pdf"),
                 ("CSV", "*.csv"),
                 ("Excel workbooks", "*.xlsx"),
+                ("Word documents", "*.docx"),
+                ("PDF documents", "*.pdf"),
                 ("All files", "*.*"),
             ],
         )
@@ -531,9 +533,14 @@ class SheetwrightApp:
 
     def _on_marks_drop(self, event):
         paths = self._drop_paths(event)
-        marks = next((p for p in paths if Path(p).suffix.lower() in {".csv", ".xlsx"}), None)
+        marks = next(
+            (p for p in paths if Path(p).suffix.lower() in {".csv", ".xlsx", ".docx", ".pdf"}),
+            None,
+        )
         if marks is None:
-            self._set_notice("Drop a .csv or .xlsx marks file onto the Marks box.", "error")
+            self._set_notice(
+                "Drop a .csv, .xlsx, .docx, or .pdf marks file onto the Marks box.", "error"
+            )
             return None
         self._load_marks(marks)
         return getattr(event, "action", None)
