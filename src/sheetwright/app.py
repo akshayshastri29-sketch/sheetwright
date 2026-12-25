@@ -220,6 +220,10 @@ class SheetwrightApp:
         body = tk.Frame(self.root, bg=PAPER, padx=20, pady=12)
         body.pack(fill="both", expand=True)
 
+        self.drop_card = self._card(body)
+        self.drop_card.pack(fill="x", pady=(0, 10))
+        self._build_drop_card()
+
         top = tk.Frame(body, bg=PAPER)
         top.pack(fill="x")
         top.grid_columnconfigure(0, weight=1, uniform="top")
@@ -236,11 +240,44 @@ class SheetwrightApp:
         self.review_card.pack(fill="both", expand=True, pady=(10, 0))
         self._build_review_card()
 
+    def _build_drop_card(self) -> None:
+        card = self.drop_card
+        ttk.Label(card, text="1 · Drop anything", style="CardTitle.TLabel").pack(anchor="w")
+        hint = (
+            "Drop a gradebook (.xlsx), a marks file, or a class roster "
+            "(.csv, .xlsx, .docx, .pdf) here — Sheetwright works out what it is."
+            if self.dnd_enabled
+            else "Choose a gradebook (.xlsx), a marks file, or a class roster "
+            "(.csv, .xlsx, .docx, .pdf) — Sheetwright works out what it is."
+        )
+        self.drop_hint = ttk.Label(
+            card, text=hint, style="Body.TLabel", wraplength=900, justify="left"
+        )
+        self.drop_hint.pack(anchor="w", pady=(2, 0))
+        actions = tk.Frame(card, bg=CARD)
+        actions.pack(fill="x", pady=(6, 0))
+        self.choose_any_button = ttk.Button(
+            actions,
+            text="Choose any file…",
+            style="Primary.TButton",
+            command=self._choose_any,
+        )
+        self.choose_any_button.pack(side="left")
+        ttk.Label(
+            actions,
+            text="Class roster? Sheetwright offers to create a new gradebook.",
+            style="Meta.TLabel",
+        ).pack(side="left", padx=(12, 0))
+        self.intake_status_label = ttk.Label(
+            card, text="", style="Meta.TLabel", wraplength=900, justify="left"
+        )
+        self.intake_status_label.pack(anchor="w", pady=(6, 0))
+
     def _build_workbook_card(self) -> None:
         card = self.workbook_card
-        ttk.Label(card, text="1 · Gradebook", style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="2 · Gradebook", style="CardTitle.TLabel").pack(anchor="w")
         hint = (
-            "Drop an .xlsx file here or choose one."
+            "Drop an .xlsx gradebook here, or choose one."
             if self.dnd_enabled
             else "Choose the Excel gradebook to update."
         )
@@ -256,13 +293,22 @@ class SheetwrightApp:
             justify="left",
         )
         self.workbook_path_label.pack(anchor="w")
+        workbook_actions = tk.Frame(card, bg=CARD)
+        workbook_actions.pack(anchor="w", pady=(6, 0))
         self.choose_workbook_button = ttk.Button(
-            card,
+            workbook_actions,
             text="Choose workbook…",
             style="Secondary.TButton",
             command=self._choose_workbook,
         )
-        self.choose_workbook_button.pack(anchor="w", pady=(6, 0))
+        self.choose_workbook_button.pack(side="left")
+        self.new_roster_button = ttk.Button(
+            workbook_actions,
+            text="New from roster…",
+            style="Secondary.TButton",
+            command=self._choose_roster,
+        )
+        self.new_roster_button.pack(side="left", padx=(8, 0))
         sheet_row = tk.Frame(card, bg=CARD)
         sheet_row.pack(fill="x", pady=(8, 0))
         ttk.Label(sheet_row, text="Sheet", style="Meta.TLabel").pack(side="left")
@@ -282,7 +328,7 @@ class SheetwrightApp:
 
     def _build_marks_card(self) -> None:
         card = self.marks_card
-        ttk.Label(card, text="2 · Marks & exam", style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="3 · Marks & exam", style="CardTitle.TLabel").pack(anchor="w")
         hint = (
             "Drop a CSV, .xlsx, .docx, or .pdf file here or choose one."
             if self.dnd_enabled
@@ -322,7 +368,7 @@ class SheetwrightApp:
 
     def _build_review_card(self) -> None:
         card = self.review_card
-        ttk.Label(card, text="3 · Review & save", style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="4 · Review & save", style="CardTitle.TLabel").pack(anchor="w")
         self.notice_label = tk.Label(
             card,
             text="",
@@ -374,7 +420,7 @@ class SheetwrightApp:
         self.summary_label.grid(row=0, column=0, sticky="w", pady=(6, 0))
         self.detail_label = ttk.Label(
             self.review_content,
-            text="Choose a gradebook and marks file, then click Preview changes.",
+            text="Drop or choose a gradebook and marks file, then click Preview changes.",
             style="Body.TLabel",
             wraplength=840,
             justify="left",
@@ -415,26 +461,40 @@ class SheetwrightApp:
     def _enable_drop(self) -> None:
         if not self.dnd_enabled or DND_FILES is None:
             return
-        workbook_targets = (
+        targets = (
+            self.drop_card,
+            self.drop_hint,
+            self.intake_status_label,
             self.workbook_card,
             self.workbook_hint,
             self.workbook_path_label,
+            self.marks_card,
+            self.marks_hint,
+            self.marks_path_label,
         )
-        for widget in workbook_targets:
+        for widget in targets:
             try:
                 widget.drop_target_register(DND_FILES)
-                widget.dnd_bind("<<Drop>>", self._on_workbook_drop)
-            except Exception:  # noqa: BLE001
-                pass
-        marks_targets = (self.marks_card, self.marks_hint, self.marks_path_label)
-        for widget in marks_targets:
-            try:
-                widget.drop_target_register(DND_FILES)
-                widget.dnd_bind("<<Drop>>", self._on_marks_drop)
+                widget.dnd_bind("<<Drop>>", self._on_any_drop)
             except Exception:  # noqa: BLE001
                 pass
 
     # ---------- actions ----------
+
+    def _choose_any(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose any file",
+            filetypes=[
+                ("Supported files", "*.csv *.xlsx *.docx *.pdf"),
+                ("Excel workbooks", "*.xlsx"),
+                ("CSV", "*.csv"),
+                ("Word documents", "*.docx"),
+                ("PDF documents", "*.pdf"),
+                ("All files", "*.*"),
+            ],
+        )
+        if path:
+            self._handle_any_file(path)
 
     def _choose_workbook(self) -> None:
         path = filedialog.askopenfilename(
@@ -443,6 +503,81 @@ class SheetwrightApp:
         )
         if path:
             self._load_workbook(path)
+
+    def _choose_roster(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose class roster",
+            filetypes=[
+                ("Class roster files", "*.csv *.xlsx *.docx"),
+                ("CSV", "*.csv"),
+                ("Excel workbooks", "*.xlsx"),
+                ("Word documents", "*.docx"),
+                ("All files", "*.*"),
+            ],
+        )
+        if path:
+            self._handle_any_file(path)
+
+    def _handle_any_file(self, path) -> dict | None:
+        try:
+            info = self.state.classify(path)
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return None
+        kind = info["kind"]
+        if kind == "gradebook":
+            self._load_workbook(info["path"])
+        elif kind == "roster":
+            self._prompt_create_gradebook(info)
+        else:
+            try:
+                exam_name = self.state.choose_marks(info["path"])
+            except SheetwrightError as exc:
+                self._set_notice(str(exc), "error")
+                self._refresh_all()
+                return info
+            self.exam_var.set(exam_name)
+            if self.state.workbook_path is None:
+                self._set_notice(
+                    f"“{info['name']}” looks like a marks file. Choose or drop a gradebook "
+                    "or class roster next, then click Preview changes.",
+                    "info",
+                )
+            else:
+                self._set_notice(
+                    f"Loaded marks from “{info['name']}”. Click Preview changes to check them.",
+                    "info",
+                )
+            self._refresh_all()
+        return info
+
+    def _prompt_create_gradebook(self, info: dict) -> dict | None:
+        roster_path = Path(info["path"])
+        out = filedialog.asksaveasfilename(
+            title="Save new gradebook",
+            initialdir=str(roster_path.parent),
+            initialfile="Gradebook.xlsx",
+            defaultextension=".xlsx",
+            filetypes=[("Excel workbooks", "*.xlsx")],
+        )
+        if not out:
+            self._set_notice(
+                "Class roster recognized, but no gradebook was created. Choose the roster "
+                "again when you are ready.",
+                "info",
+            )
+            self._refresh_all()
+            return None
+        try:
+            result = self.state.create_gradebook(roster_path, out)
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return None
+        self._set_notice("")
+        self._refresh_all()
+        return result
 
     def _load_workbook(self, path, sheet_name: str | None = None) -> None:
         try:
@@ -681,27 +816,19 @@ class SheetwrightApp:
             pass
         tree.focus_set()
 
-    def _on_workbook_drop(self, event):
+    def _on_any_drop(self, event):
         paths = self._drop_paths(event)
-        workbook = next((p for p in paths if Path(p).suffix.lower() == ".xlsx"), None)
-        if workbook is None:
-            self._set_notice("Drop an .xlsx gradebook onto the Gradebook box.", "error")
-            return None
-        self._load_workbook(workbook)
-        return getattr(event, "action", None)
-
-    def _on_marks_drop(self, event):
-        paths = self._drop_paths(event)
-        marks = next(
-            (p for p in paths if Path(p).suffix.lower() in {".csv", ".xlsx", ".docx", ".pdf"}),
-            None,
-        )
-        if marks is None:
+        supported = {".csv", ".xlsx", ".docx", ".pdf"}
+        usable = [path for path in paths if Path(path).suffix.lower() in supported]
+        if not usable:
             self._set_notice(
-                "Drop a .csv, .xlsx, .docx, or .pdf marks file onto the Marks box.", "error"
+                "Drop a .csv, .xlsx, .docx, or .pdf file — a gradebook, marks file, "
+                "or class roster.",
+                "error",
             )
             return None
-        self._load_marks(marks)
+        for path in usable:
+            self._handle_any_file(path)
         return getattr(event, "action", None)
 
     def _drop_paths(self, event) -> list[str]:
@@ -740,10 +867,33 @@ class SheetwrightApp:
         self.notice_label.pack(fill="x", pady=(8, 0), before=self.review_content)
 
     def _refresh_all(self) -> None:
+        self._refresh_intake()
         self._refresh_workbook()
         self._refresh_marks()
         self._refresh_review()
         self._update_controls()
+
+    def _refresh_intake(self) -> None:
+        workbook = self.state.workbook_path
+        marks = self.state.marks_path
+        if workbook is None and marks is None:
+            text = "No file added yet. Drop or choose a gradebook, marks file, or class roster."
+        elif workbook is None:
+            text = f"Marks chosen: {marks.name}. Drop or choose a gradebook or class roster next."
+        elif self.state.inspection is None:
+            text = f"Gradebook chosen: {workbook.name}. Choose its sheet in 2 · Gradebook."
+        elif marks is None:
+            text = (
+                f"Gradebook ready: {workbook.name} "
+                f"({self.state.inspection['student_count']} students). "
+                "Drop or choose a marks file next."
+            )
+        else:
+            text = (
+                f"Gradebook: {workbook.name} · Marks: {marks.name}. "
+                "Click Preview changes in 3 · Marks & exam."
+            )
+        self.intake_status_label.configure(text=text)
 
     def _refresh_workbook(self) -> None:
         path = self.state.workbook_path
@@ -836,8 +986,14 @@ class SheetwrightApp:
         if result is None:
             self.summary_label.configure(text="Nothing staged yet.", style="Summary.TLabel")
             self.detail_label.configure(
-                text="Choose a gradebook and marks file, then click Preview changes. "
+                text="Drop or choose a gradebook and marks file, then click Preview changes. "
                 "Your original workbook is never changed until you click Looks good."
+            )
+        elif result["kind"] == "created":
+            self.summary_label.configure(text=result["summary_text"], style="Success.TLabel")
+            self.detail_label.configure(
+                text=f"New gradebook saved at {result['path']}. "
+                "Drop or choose a marks file next, then click Preview changes."
             )
         elif result["kind"] == "saved":
             self.summary_label.configure(
@@ -866,7 +1022,9 @@ class SheetwrightApp:
         preview_open = self.state.has_open_preview
         inspection = self.state.inspection
         pick_state = "disabled" if preview_open else "normal"
+        self.choose_any_button.configure(state=pick_state)
         self.choose_workbook_button.configure(state=pick_state)
+        self.new_roster_button.configure(state=pick_state)
         self.choose_marks_button.configure(state=pick_state)
         self.exam_entry.configure(state=pick_state)
         if preview_open:
@@ -908,12 +1066,12 @@ def run_app() -> int:
     root.update_idletasks()
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
-    width = min(1000, max(860, screen_w - 60))
-    height = min(820, max(600, screen_h - 70))
+    width = min(1040, max(880, screen_w - 60))
+    height = min(940, max(640, screen_h - 90))
     x = max(0, (screen_w - width) // 2)
     y = max(0, (screen_h - height) // 3)
     root.geometry(f"{width}x{height}+{x}+{y}")
-    root.minsize(min(860, width), min(620, height))
+    root.minsize(min(880, width), min(640, height))
     SheetwrightApp(root)
     root.mainloop()
     return 0

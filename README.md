@@ -36,7 +36,17 @@ After installing with `pip install -e ".[dev]"` from the steps below:
 sheetwright app
 ```
 
-A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file (CSV, Excel, Word `.docx`, or PDF), edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. Click **History…** to see earlier saved versions in plain words and restore any of them; your current workbook is saved as a new checkpoint first, so nothing is lost. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
+A local window opens. Start in **1 · Drop anything**: drop or choose any supported file and Sheetwright works out what it is. You can also choose the gradebook and marks file directly in **2 · Gradebook** and **3 · Marks & exam** (CSV, Excel, Word `.docx`, or PDF). Edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. Click **History…** to see earlier saved versions in plain words and restore any of them; your current workbook is saved as a new checkpoint first, so nothing is lost. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
+
+### One place to drop anything
+
+**1 · Drop anything** (or dropping a file anywhere on the main cards when `tkinterdnd2` is available) recognizes:
+
+- **An existing gradebook (`.xlsx`)** — opens it in **2 · Gradebook** ready for new marks, using the same inspection as `inspect`.
+- **A marks file** — CSV, Word `.docx`, text PDF, or a simple Excel sheet with one mark column. It loads into **3 · Marks & exam**. If a gradebook is already open, a simple `.xlsx` sheet with one mark column and no Average is treated as marks for that gradebook; use **Choose workbook…** if you meant to switch gradebooks. Marks chosen before a gradebook or roster are kept for when you add one.
+- **A class roster** — a CSV, Excel, or Word table with a `Name`/`Student` (optionally `Student ID`) column and no numeric mark column, for example `Student ID, Name` or `Name, Email`. Sheetwright asks where to save the new gradebook (suggesting `Gradebook.xlsx` next to the roster), creates it with hidden student IDs, and opens it. You can also click **New from roster…** in **2 · Gradebook**.
+
+Conflicts are never guessed: unsupported files, unreadable documents, and tables that are neither a usable gradebook nor a roster are refused with a plain message. Nothing is written to a new gradebook until you pick the save location, and existing files are never overwritten.
 
 ## Try the prototype (command line)
 
@@ -74,7 +84,7 @@ What is guaranteed in this prototype:
 - `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. `preview` re-displays that staged change without modifying anything.
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
-- `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop; **Discard preview** removes only the staged copy, and **History…** lists saved checkpoints and restores any chosen one after keeping the current workbook as a checkpoint. Missing or tampered checkpoints are refused, and restore is blocked while a preview is open.
+- `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop, with a unified **Drop anything** intake that recognizes gradebooks, marks files, and class rosters (and creates a new gradebook from a roster in-app); **Discard preview** removes only the staged copy, and **History…** lists saved checkpoints and restores any chosen one after keeping the current workbook as a checkpoint. Missing or tampered checkpoints are refused, and restore is blocked while a preview is open.
 - `add` accepts marks from CSV, XLSX, Word `.docx`, and PDF files. Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
 
 ### Marks from Word and PDF

@@ -78,6 +78,31 @@ class DesktopState:
             self.exam_name = suggested_exam_name(path)
         return self.exam_name
 
+    def classify(self, path) -> dict:
+        """Work out what a chosen file is, using the open workbook for Excel marks."""
+        self._refuse_while_preview_open("add another file")
+        info = engine.classify_input(path)
+        if (
+            info["kind"] == "gradebook"
+            and info.get("single_exam_sheet")
+            and self.workbook_path is not None
+            and Path(info["path"]).resolve() != self.workbook_path.resolve()
+        ):
+            info = {
+                **info,
+                "kind": "marks",
+                "message": f"{info['name']} looks like a marks sheet for one exam.",
+            }
+        return info
+
+    def create_gradebook(self, roster_path, out_path) -> dict:
+        """Create a new gradebook from a roster and open it."""
+        self._refuse_while_preview_open("create a new gradebook")
+        result = engine.init_gradebook(roster_path, out_path)
+        self.choose_workbook(result["path"])
+        self.last_result = {"kind": "created", **result}
+        return result
+
     def _refresh_after_change(self) -> None:
         if self.workbook_path is None:
             return
