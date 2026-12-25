@@ -545,15 +545,14 @@ def approve_staging(workbook_path, staging_id: str) -> dict:
     }
 
 
-def undo_last(workbook_path) -> dict:
-    """Restore the most recent checkpoint; save the current file first so nothing is lost."""
-    workbook_path = _require_xlsx(workbook_path, "Workbook")
-    history = storage.load_history(workbook_path)
-    if not history["entries"]:
-        raise SheetwrightError("Nothing to undo for this workbook.")
-    storage.ensure_not_locked(workbook_path)
-
-    entry = history["entries"][-1]
+def _restore_history_entry(
+    workbook_path: Path,
+    history: dict,
+    index: int,
+    before_label: str,
+) -> tuple[dict, dict]:
+    """Swap in a history checkpoint and keep the current workbook as a checkpoint."""
+    entry = history["entries"][index]
     checkpoint_name = entry["checkpoint"]
     checkpoint_path = storage.versions_dir(workbook_path) / checkpoint_name
     if not checkpoint_path.exists():
@@ -564,7 +563,7 @@ def undo_last(workbook_path) -> dict:
             f"Checkpoint file '{checkpoint_name}' has changed; refusing to restore it."
         )
 
-    current_entry = storage.create_checkpoint(workbook_path, "Before undo")
+    current_entry = storage.create_checkpoint(workbook_path, before_label)
     current_path = storage.versions_dir(workbook_path) / current_entry["checkpoint"]
     try:
         storage.atomic_replace_from(checkpoint_path, workbook_path)
@@ -572,7 +571,7 @@ def undo_last(workbook_path) -> dict:
         _remove_checkpoint_file(workbook_path, current_entry["checkpoint"])
         raise SheetwrightError(f"Could not restore checkpoint: {exc}") from exc
 
-    history["entries"].pop()
+    history["entries"].pop(index)
     history["entries"].append(current_entry)
     removed = storage.trim_history(workbook_path, history)
     try:
@@ -588,16 +587,66 @@ def undo_last(workbook_path) -> dict:
             ) from exc
         _remove_checkpoint_file(workbook_path, current_entry["checkpoint"])
         raise SheetwrightError(
-            f"Could not record the undo, so the workbook was left unchanged: {exc}"
+            f"Could not record the restore, so the workbook was left unchanged: {exc}"
         ) from exc
 
-    storage.delete_checkpoints(workbook_path, removed)
+    cleanup = list(removed)
+    if all(item.get("checkpoint") != checkpoint_name for item in history["entries"]):
+        cleanup.append(checkpoint_name)
+    storage.delete_checkpoints(workbook_path, cleanup)
+    return entry, current_entry
+
+
+def undo_last(workbook_path) -> dict:
+    """Restore the most recent checkpoint; save the current file first so nothing is lost."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    history = storage.load_history(workbook_path)
+    if not history["entries"]:
+        raise SheetwrightError("Nothing to undo for this workbook.")
+    storage.ensure_not_locked(workbook_path)
+
+    entry, current_entry = _restore_history_entry(
+        workbook_path, history, len(history["entries"]) - 1, "Before undo"
+    )
     label = str(entry.get("label") or "previous version")
     return {
         "path": str(workbook_path),
-        "restored_checkpoint": checkpoint_name,
+        "restored_checkpoint": entry["checkpoint"],
+        "kept_checkpoint": current_entry["checkpoint"],
         "label": label,
         "summary_text": f"Restored previous version ({label}).",
+    }
+
+
+def restore_checkpoint(workbook_path, checkpoint_name: str) -> dict:
+    """Restore a chosen saved version, keeping the current workbook as a checkpoint."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    if not isinstance(checkpoint_name, str) or not checkpoint_name:
+        raise SheetwrightError("Choose a saved version to restore.")
+    history = storage.load_history(workbook_path)
+    index = next(
+        (
+            position
+            for position, entry in enumerate(history["entries"])
+            if entry.get("checkpoint") == checkpoint_name
+        ),
+        None,
+    )
+    if index is None:
+        raise SheetwrightError(
+            f"No saved version named '{checkpoint_name}' found for {workbook_path.name}."
+        )
+    storage.ensure_not_locked(workbook_path)
+
+    entry, current_entry = _restore_history_entry(workbook_path, history, index, "Before restore")
+    label = str(entry.get("label") or "saved version")
+    return {
+        "path": str(workbook_path),
+        "restored_checkpoint": entry["checkpoint"],
+        "kept_checkpoint": current_entry["checkpoint"],
+        "label": label,
+        "saved_at": entry.get("saved_at", ""),
+        "summary_text": f"Restored saved version ({label}).",
     }
 
 

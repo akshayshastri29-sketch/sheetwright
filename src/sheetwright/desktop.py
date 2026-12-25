@@ -138,3 +138,13 @@ class DesktopState:
         self.last_result = {"kind": "undone", **result}
         self._refresh_after_change()
         return result
+
+    def restore(self, checkpoint_name: str) -> dict:
+        """Restore a chosen saved version and refresh inspection and history."""
+        if self.workbook_path is None:
+            raise SheetwrightError("Choose a gradebook first.")
+        self._refuse_while_preview_open("restore a saved version")
+        result = engine.restore_checkpoint(self.workbook_path, checkpoint_name)
+        self.last_result = {"kind": "restored", **result}
+        self._refresh_after_change()
+        return result
