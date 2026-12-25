@@ -4,7 +4,7 @@
 
 Sheetwright is a local-first Windows app for professors and anyone else who lives in spreadsheets. Drop in a file, snap a photo, or just speak — and get back a tidy Excel workbook in the layout you already use, faster than typing it by hand.
 
-> **Status:** early prototype. The file-based core loop works through a command-line interface and a local Tkinter desktop shell; the packaged Windows installer and voice/file readers are not built yet.
+> **Status:** early prototype. The file-based core loop works through a command-line interface and a local Tkinter desktop shell, including marks from CSV, Excel, Word, and text PDF files; the packaged Windows installer, voice input, and photo/scan readers are not built yet.
 
 ## What it will do
 
@@ -36,7 +36,7 @@ After installing with `pip install -e ".[dev]"` from the steps below:
 sheetwright app
 ```
 
-A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file, edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
+A local window opens. Choose (or drop, when `tkinterdnd2` is available) a gradebook and a marks file (CSV, Excel, Word `.docx`, or PDF), edit the exam name, and click **Preview changes** to see every mark and cell before saving. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
 
 ## Try the prototype (command line)
 
@@ -53,7 +53,7 @@ sheetwright init --roster class.csv --out Gradebook.xlsx
 # 2. See what Sheetwright understands about a workbook (read-only)
 sheetwright inspect --workbook Gradebook.xlsx
 
-# 3. Add marks for a new exam (CSV or XLSX with Student/Student ID and mark column)
+# 3. Add marks for a new exam (CSV, XLSX, Word .docx, or PDF)
 # Works on a workbook from `init` or a professor's existing gradebook.
 # If several sheets look like gradebooks, choose one with --sheet "Sheet name".
 # Prints a plain-English preview of each mark and cell before saving.
@@ -75,7 +75,15 @@ What is guaranteed in this prototype:
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
 - `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop; **Discard preview** removes only the staged copy.
-- Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
+- `add` accepts marks from CSV, XLSX, Word `.docx`, and PDF files. Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
+
+### Marks from Word and PDF
+
+Marks files can be `.docx` or `.pdf` instead of CSV/Excel:
+
+- **Word:** a table whose row 1 has a `Student`/`Name` (and optionally `Student ID`) column plus a mark column, or simple lines such as `Alice 88`, `Alice: 88`, or `Alice — 88`. Heading lines like `Exam 3`, `Page 1`, and `Class average 86` are ignored.
+- **PDF:** text-based documents with one student per line, such as `Alice 88` (a trailing `/100` is allowed). Layout is read locally with `pypdf`; scanned image PDFs are not recognized yet and are refused with a plain message.
+- Both formats use the same roster matching, conflict checks, preview, save, and undo as CSV/Excel. Documents with no readable marks, password-protected PDFs, and Word files with several marks tables are refused instead of guessed at.
 
 ### Existing gradebooks
 
@@ -94,7 +102,7 @@ The prototype is limited to `.xlsx` gradebooks, exact student ID or exact normal
 | Input | Planned reader |
 |---|---|
 | Live or recorded speech | Local speech-to-text (Whisper or Parakeet) |
-| PDF, Word, PowerPoint | Local document reader that keeps tables and page numbers |
+| Word `.docx` and text PDF | Marks lists supported now; PowerPoint, scans, and handwriting later |
 | Excel, CSV | Existing sheets, rows, and formulas |
 | Photos and scans | Local photo-to-text; handwriting is flagged for a quick look |
 | Email | Message plus attachments |

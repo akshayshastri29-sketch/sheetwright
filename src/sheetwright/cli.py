@@ -105,10 +105,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
     )
 
-    add_cmd = sub.add_parser("add", help="Stage a new exam from a marks file.")
+    add_cmd = sub.add_parser(
+        "add", help="Stage a new exam from a marks file (CSV, XLSX, Word, or PDF)."
+    )
     add_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
     add_cmd.add_argument("--exam", required=True, help="Name of the exam to add.")
-    add_cmd.add_argument("--marks", required=True, help="Marks CSV or XLSX file.")
+    add_cmd.add_argument("--marks", required=True, help="Marks CSV, XLSX, DOCX, or PDF file.")
     add_cmd.add_argument(
         "--sheet",
         default=None,
