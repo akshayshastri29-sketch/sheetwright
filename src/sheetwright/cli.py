@@ -128,6 +128,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     history_cmd = sub.add_parser("history", help="List saved checkpoints.")
     history_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
+
+    sub.add_parser("app", help="Open the Sheetwright desktop app.")
     return parser
 
 
@@ -167,6 +169,10 @@ def main(argv: list[str] | None = None) -> int:
                         f"{_format_saved_at(entry.get('saved_at', ''))} — "
                         f"{entry.get('checkpoint', '')}"
                     )
+        elif args.command == "app":
+            from .app import run_app
+
+            run_app()
     except ConflictError as exc:
         print(f"Conflict: {exc}", file=sys.stderr)
         return 2

@@ -1,0 +1,743 @@
+"""Local Tkinter desktop shell for the Sheetwright core loop."""
+
+from __future__ import annotations
+
+import sys
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from .desktop import DesktopState
+from .errors import ConflictError, SheetwrightError
+
+try:  # Optional drag-and-drop support; the app still works with file pickers.
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except Exception:  # noqa: BLE001
+    DND_FILES = None
+    TkinterDnD = None
+
+PAPER = "#F4F1EA"
+CARD = "#FFFDF8"
+HEADER = "#173F33"
+ACCENT = "#1E5B48"
+ACCENT_HOVER = "#174637"
+INK = "#22302B"
+MUTED = "#5E6B64"
+BORDER = "#D8D3C8"
+ERROR = "#9B2C2C"
+AMBER = "#8A5A14"
+
+
+def _enable_dpi_awareness() -> None:
+    """Keep the window crisp and correctly sized on scaled Windows displays."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _create_root():
+    _enable_dpi_awareness()
+    if TkinterDnD is not None:
+        try:
+            return TkinterDnD.Tk()
+        except Exception:  # noqa: BLE001
+            pass
+    return tk.Tk()
+
+
+def _format_names(names: list[str], limit: int = 6) -> str:
+    if len(names) <= limit:
+        return ", ".join(names)
+    return f"{', '.join(names[:limit])}, and {len(names) - limit} more"
+
+
+class SheetwrightApp:
+    def __init__(self, root) -> None:
+        self.root = root
+        self.state = DesktopState()
+        self.dnd_enabled = TkinterDnD is not None and isinstance(root, TkinterDnD.Tk)
+        self.exam_var = tk.StringVar(value="")
+        self.sheet_var = tk.StringVar(value="")
+        self._build_styles()
+        self._build_layout()
+        self._enable_drop()
+        self.exam_var.trace_add("write", self._exam_changed)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._refresh_all()
+
+    # ---------- styling ----------
+
+    def _build_styles(self) -> None:
+        self.root.configure(bg=PAPER)
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "Title.TLabel", background=HEADER, foreground="#FFFFFF", font=("Georgia", 19, "bold")
+        )
+        style.configure(
+            "Tagline.TLabel", background=HEADER, foreground="#D7E4DC", font=("Segoe UI", 9)
+        )
+        style.configure(
+            "Local.TLabel", background=HEADER, foreground="#B8CEC3", font=("Segoe UI", 8)
+        )
+        style.configure(
+            "CardTitle.TLabel", background=CARD, foreground=INK, font=("Segoe UI", 10, "bold")
+        )
+        style.configure("Body.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 9))
+        style.configure("Path.TLabel", background=CARD, foreground=INK, font=("Segoe UI", 9))
+        style.configure("Meta.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 8))
+        style.configure("Hint.TLabel", background=CARD, foreground=AMBER, font=("Segoe UI", 8))
+        style.configure(
+            "Summary.TLabel", background=CARD, foreground=INK, font=("Georgia", 13, "bold")
+        )
+        style.configure(
+            "Success.TLabel", background=CARD, foreground=ACCENT, font=("Georgia", 12, "bold")
+        )
+        style.configure("Footer.TLabel", background=PAPER, foreground=MUTED, font=("Segoe UI", 8))
+        style.configure(
+            "TCombobox",
+            fieldbackground="#FFFFFF",
+            background="#EFECE4",
+            foreground=INK,
+            arrowcolor=INK,
+            bordercolor=BORDER,
+        )
+        style.configure(
+            "TEntry",
+            fieldbackground="#FFFFFF",
+            foreground=INK,
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=4,
+        )
+        style.configure(
+            "Primary.TButton",
+            background=ACCENT,
+            foreground="#FFFFFF",
+            font=("Segoe UI", 9, "bold"),
+            padding=(12, 7),
+            borderwidth=0,
+            focuscolor=ACCENT,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", ACCENT_HOVER), ("disabled", "#C8D2CC")],
+            foreground=[("disabled", "#F0F3F1")],
+        )
+        style.configure(
+            "Secondary.TButton",
+            background="#EFECE4",
+            foreground=INK,
+            font=("Segoe UI", 9),
+            padding=(10, 7),
+            borderwidth=0,
+            focuscolor="#EFECE4",
+        )
+        style.map(
+            "Secondary.TButton",
+            background=[("active", "#E4DFD3"), ("disabled", "#F1EEE7")],
+            foreground=[("disabled", "#A8B0AB")],
+        )
+        style.configure(
+            "Treeview",
+            background="#FFFFFF",
+            fieldbackground="#FFFFFF",
+            foreground=INK,
+            font=("Segoe UI", 9),
+            rowheight=22,
+            bordercolor=BORDER,
+            borderwidth=0,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background="#EFECE4",
+            foreground=MUTED,
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            padding=(5, 4),
+        )
+        style.map("Treeview", background=[("selected", "#DCEBE3")], foreground=[("selected", INK)])
+
+    def _card(self, parent) -> tk.Frame:
+        return tk.Frame(
+            parent, bg=CARD, padx=14, pady=10, highlightbackground=BORDER, highlightthickness=1
+        )
+
+    # ---------- layout ----------
+
+    def _build_layout(self) -> None:
+        header = tk.Frame(self.root, bg=HEADER, padx=24, pady=10)
+        header.pack(fill="x")
+        brand = tk.Frame(header, bg=HEADER)
+        brand.pack(side="left", fill="x", expand=True)
+        ttk.Label(brand, text="Sheetwright", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(brand, text="Anything written. One tidy sheet.", style="Tagline.TLabel").pack(
+            anchor="w", pady=(1, 0)
+        )
+        ttk.Label(
+            header, text="Local only · nothing leaves this laptop", style="Local.TLabel"
+        ).pack(side="right", anchor="s")
+
+        footer = tk.Frame(self.root, bg=PAPER, padx=20)
+        footer.pack(side="bottom", fill="x", pady=(0, 8))
+        ttk.Label(
+            footer,
+            text="Original workbook stays untouched until you save.",
+            style="Footer.TLabel",
+        ).pack(side="left")
+        self.history_label = ttk.Label(footer, text="No saved versions yet.", style="Footer.TLabel")
+        self.history_label.pack(side="right")
+
+        body = tk.Frame(self.root, bg=PAPER, padx=20, pady=12)
+        body.pack(fill="both", expand=True)
+
+        top = tk.Frame(body, bg=PAPER)
+        top.pack(fill="x")
+        top.grid_columnconfigure(0, weight=1, uniform="top")
+        top.grid_columnconfigure(1, weight=1, uniform="top")
+
+        self.workbook_card = self._card(top)
+        self.workbook_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.marks_card = self._card(top)
+        self.marks_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self._build_workbook_card()
+        self._build_marks_card()
+
+        self.review_card = self._card(body)
+        self.review_card.pack(fill="both", expand=True, pady=(10, 0))
+        self._build_review_card()
+
+    def _build_workbook_card(self) -> None:
+        card = self.workbook_card
+        ttk.Label(card, text="1 · Gradebook", style="CardTitle.TLabel").pack(anchor="w")
+        hint = (
+            "Drop an .xlsx file here or choose one."
+            if self.dnd_enabled
+            else "Choose the Excel gradebook to update."
+        )
+        self.workbook_hint = ttk.Label(
+            card, text=hint, style="Body.TLabel", wraplength=360, justify="left"
+        )
+        self.workbook_hint.pack(anchor="w", pady=(1, 6))
+        self.workbook_path_label = ttk.Label(
+            card,
+            text="No workbook chosen yet.",
+            style="Path.TLabel",
+            wraplength=380,
+            justify="left",
+        )
+        self.workbook_path_label.pack(anchor="w")
+        self.choose_workbook_button = ttk.Button(
+            card,
+            text="Choose workbook…",
+            style="Secondary.TButton",
+            command=self._choose_workbook,
+        )
+        self.choose_workbook_button.pack(anchor="w", pady=(6, 0))
+        sheet_row = tk.Frame(card, bg=CARD)
+        sheet_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(sheet_row, text="Sheet", style="Meta.TLabel").pack(side="left")
+        self.sheet_combo = ttk.Combobox(
+            sheet_row,
+            textvariable=self.sheet_var,
+            state="disabled",
+            font=("Segoe UI", 9),
+            width=24,
+        )
+        self.sheet_combo.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self.sheet_combo.bind("<<ComboboxSelected>>", self._sheet_selected)
+        self.inspect_label = ttk.Label(
+            card, text="", style="Meta.TLabel", wraplength=380, justify="left"
+        )
+        self.inspect_label.pack(anchor="w", pady=(8, 0))
+
+    def _build_marks_card(self) -> None:
+        card = self.marks_card
+        ttk.Label(card, text="2 · Marks & exam", style="CardTitle.TLabel").pack(anchor="w")
+        hint = (
+            "Drop a CSV or .xlsx file here or choose one."
+            if self.dnd_enabled
+            else "Choose the marks CSV or .xlsx file."
+        )
+        self.marks_hint = ttk.Label(
+            card, text=hint, style="Body.TLabel", wraplength=360, justify="left"
+        )
+        self.marks_hint.pack(anchor="w", pady=(1, 6))
+        self.marks_path_label = ttk.Label(
+            card,
+            text="No marks file chosen yet.",
+            style="Path.TLabel",
+            wraplength=380,
+            justify="left",
+        )
+        self.marks_path_label.pack(anchor="w")
+        self.choose_marks_button = ttk.Button(
+            card,
+            text="Choose marks file…",
+            style="Secondary.TButton",
+            command=self._choose_marks,
+        )
+        self.choose_marks_button.pack(anchor="w", pady=(6, 0))
+        exam_row = tk.Frame(card, bg=CARD)
+        exam_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(exam_row, text="Exam name", style="Meta.TLabel").pack(anchor="w")
+        self.exam_entry = ttk.Entry(exam_row, textvariable=self.exam_var, font=("Segoe UI", 10))
+        self.exam_entry.pack(fill="x", pady=(2, 0))
+        self.preview_button = ttk.Button(
+            card,
+            text="Preview changes",
+            style="Primary.TButton",
+            command=self._on_preview,
+        )
+        self.preview_button.pack(fill="x", pady=(10, 0))
+
+    def _build_review_card(self) -> None:
+        card = self.review_card
+        ttk.Label(card, text="3 · Review & save", style="CardTitle.TLabel").pack(anchor="w")
+        self.notice_label = tk.Label(
+            card,
+            text="",
+            bg=CARD,
+            fg=ERROR,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=840,
+            padx=8,
+            pady=6,
+        )
+        actions = tk.Frame(card, bg=CARD)
+        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        self.approve_button = ttk.Button(
+            actions,
+            text="Looks good — save now",
+            style="Primary.TButton",
+            command=self._on_approve,
+        )
+        self.approve_button.pack(side="left")
+        self.discard_button = ttk.Button(
+            actions,
+            text="Discard preview",
+            style="Secondary.TButton",
+            command=self._on_discard,
+        )
+        self.discard_button.pack(side="left", padx=(10, 0))
+        self.undo_button = ttk.Button(
+            actions,
+            text="Undo last change",
+            style="Secondary.TButton",
+            command=self._on_undo,
+        )
+        self.undo_button.pack(side="right")
+
+        self.review_content = tk.Frame(card, bg=CARD)
+        self.review_content.pack(fill="both", expand=True)
+        self.review_content.grid_columnconfigure(0, weight=1)
+        self.review_content.grid_rowconfigure(2, weight=1)
+
+        self.summary_label = ttk.Label(
+            self.review_content,
+            text="Nothing staged yet.",
+            style="Summary.TLabel",
+            wraplength=840,
+            justify="left",
+        )
+        self.summary_label.grid(row=0, column=0, sticky="w", pady=(6, 0))
+        self.detail_label = ttk.Label(
+            self.review_content,
+            text="Choose a gradebook and marks file, then click Preview changes.",
+            style="Body.TLabel",
+            wraplength=840,
+            justify="left",
+        )
+        self.detail_label.grid(row=1, column=0, sticky="w", pady=(3, 0))
+
+        self.marks_frame = tk.Frame(self.review_content, bg=CARD)
+        self.marks_tree = ttk.Treeview(
+            self.marks_frame,
+            columns=("student", "mark", "cell"),
+            show="headings",
+            height=4,
+        )
+        self.marks_tree.heading("student", text="Student", anchor="w")
+        self.marks_tree.heading("mark", text="Mark", anchor="center")
+        self.marks_tree.heading("cell", text="Cell", anchor="center")
+        self.marks_tree.column("student", width=420, anchor="w", stretch=True)
+        self.marks_tree.column("mark", width=120, anchor="center", stretch=False)
+        self.marks_tree.column("cell", width=90, anchor="center", stretch=False)
+        scroll = ttk.Scrollbar(self.marks_frame, orient="vertical", command=self.marks_tree.yview)
+        self.marks_tree.configure(yscrollcommand=scroll.set)
+        self.marks_tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.marks_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+        self.marks_frame.grid_remove()
+
+        self.notes_label = ttk.Label(
+            self.review_content, text="", style="Hint.TLabel", wraplength=840, justify="left"
+        )
+        self.notes_label.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.notes_label.grid_remove()
+        self.working_label = ttk.Label(
+            self.review_content, text="", style="Meta.TLabel", wraplength=840, justify="left"
+        )
+        self.working_label.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.working_label.grid_remove()
+
+    def _enable_drop(self) -> None:
+        if not self.dnd_enabled or DND_FILES is None:
+            return
+        workbook_targets = (
+            self.workbook_card,
+            self.workbook_hint,
+            self.workbook_path_label,
+        )
+        for widget in workbook_targets:
+            try:
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", self._on_workbook_drop)
+            except Exception:  # noqa: BLE001
+                pass
+        marks_targets = (self.marks_card, self.marks_hint, self.marks_path_label)
+        for widget in marks_targets:
+            try:
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", self._on_marks_drop)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------- actions ----------
+
+    def _choose_workbook(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose gradebook",
+            filetypes=[("Excel workbooks", "*.xlsx"), ("All files", "*.*")],
+        )
+        if path:
+            self._load_workbook(path)
+
+    def _load_workbook(self, path, sheet_name: str | None = None) -> None:
+        try:
+            self.state.choose_workbook(path, sheet_name)
+        except SheetwrightError as exc:
+            message = str(exc)
+            if self.state.inspection is None and "several sheets" in message:
+                message = (
+                    "More than one sheet in this workbook looks like a gradebook. "
+                    "Choose the right one from the Sheet list."
+                )
+            self._set_notice(message, "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _sheet_selected(self, _event=None) -> None:
+        if self.state.workbook_path is None or not self.sheet_var.get():
+            return
+        self._load_workbook(self.state.workbook_path, self.sheet_var.get())
+
+    def _choose_marks(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose marks file",
+            filetypes=[
+                ("Marks files", "*.csv *.xlsx"),
+                ("CSV", "*.csv"),
+                ("Excel workbooks", "*.xlsx"),
+                ("All files", "*.*"),
+            ],
+        )
+        if path:
+            self._load_marks(path)
+
+    def _load_marks(self, path) -> None:
+        try:
+            exam_name = self.state.choose_marks(path)
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self.exam_var.set(exam_name)
+        self._set_notice("")
+        self._refresh_all()
+
+    def _exam_changed(self, *_args) -> None:
+        self.state.exam_name = self.exam_var.get()
+        self._update_controls()
+
+    def _on_preview(self) -> None:
+        try:
+            self.state.prepare_preview(self.exam_var.get())
+        except ConflictError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _on_approve(self) -> None:
+        try:
+            self.state.approve()
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _on_discard(self) -> None:
+        try:
+            self.state.discard()
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _on_undo(self) -> None:
+        try:
+            self.state.undo()
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        self._set_notice("")
+        self._refresh_all()
+
+    def _on_workbook_drop(self, event):
+        paths = self._drop_paths(event)
+        workbook = next((p for p in paths if Path(p).suffix.lower() == ".xlsx"), None)
+        if workbook is None:
+            self._set_notice("Drop an .xlsx gradebook onto the Gradebook box.", "error")
+            return None
+        self._load_workbook(workbook)
+        return getattr(event, "action", None)
+
+    def _on_marks_drop(self, event):
+        paths = self._drop_paths(event)
+        marks = next((p for p in paths if Path(p).suffix.lower() in {".csv", ".xlsx"}), None)
+        if marks is None:
+            self._set_notice("Drop a .csv or .xlsx marks file onto the Marks box.", "error")
+            return None
+        self._load_marks(marks)
+        return getattr(event, "action", None)
+
+    def _drop_paths(self, event) -> list[str]:
+        try:
+            items = self.root.tk.splitlist(event.data)
+        except tk.TclError:
+            items = [str(event.data)]
+        return [str(item) for item in items if str(item).strip()]
+
+    def _on_close(self) -> None:
+        if self.state.has_open_preview:
+            if not messagebox.askyesno(
+                "Sheetwright",
+                "Discard the open preview? Your original workbook will not be changed.",
+            ):
+                return
+            try:
+                self.state.discard()
+            except SheetwrightError:
+                pass
+        self.root.destroy()
+
+    # ---------- rendering ----------
+
+    def _set_notice(self, text: str, kind: str = "error") -> None:
+        if not text:
+            self.notice_label.pack_forget()
+            return
+        palettes = {
+            "error": ("#FBEAE7", ERROR),
+            "success": ("#E7F0EB", ACCENT),
+            "info": ("#FDF6E7", AMBER),
+        }
+        background, foreground = palettes.get(kind, palettes["error"])
+        self.notice_label.configure(text=text, bg=background, fg=foreground)
+        self.notice_label.pack(fill="x", pady=(8, 0), before=self.review_content)
+
+    def _refresh_all(self) -> None:
+        self._refresh_workbook()
+        self._refresh_marks()
+        self._refresh_review()
+        self._update_controls()
+
+    def _refresh_workbook(self) -> None:
+        path = self.state.workbook_path
+        self.workbook_path_label.configure(
+            text=str(path) if path is not None else "No workbook chosen yet."
+        )
+        sheets = self.state.visible_sheets
+        self.sheet_combo.configure(values=sheets)
+        inspection = self.state.inspection
+        if inspection is not None:
+            self.sheet_var.set(inspection["sheet"])
+        elif not sheets:
+            self.sheet_var.set("")
+        names = []
+        if inspection is not None:
+            names = [student["name"] for student in inspection["students"]]
+            layout = (
+                "Sheetwright layout" if inspection["kind"] == "generated" else "existing layout"
+            )
+            exams = inspection["exam_columns"]
+            exam_text = (
+                ", ".join(f"{exam['name']} ({exam['column']})" for exam in exams)
+                if exams
+                else "none yet"
+            )
+            avg_col = inspection["average_column"] or "none"
+            if inspection["id_column"]:
+                visibility = "hidden" if inspection.get("id_hidden") else "visible"
+                id_text = f"{inspection['id_column']} ({visibility})"
+            else:
+                id_text = "none yet (added hidden when you save)"
+            text = (
+                f"Sheet: {inspection['sheet']} · {layout}\n"
+                f"Students: {inspection['student_count']} ({_format_names(names)})\n"
+                f"Existing exams: {exam_text}\n"
+                f"Average: {avg_col} · Student ID: {id_text}"
+            )
+        else:
+            text = ""
+        self.inspect_label.configure(text=text)
+
+    def _refresh_marks(self) -> None:
+        path = self.state.marks_path
+        self.marks_path_label.configure(
+            text=str(path) if path is not None else "No marks file chosen yet."
+        )
+
+    def _refresh_review(self) -> None:
+        changeset = self.state.changeset
+        self.marks_tree.delete(*self.marks_tree.get_children())
+        if changeset is not None:
+            self.summary_label.configure(text=changeset["summary_text"], style="Summary.TLabel")
+            detail = (
+                f"Sheet: {changeset['sheet']} — new exam '{changeset['exam']}' "
+                f"in column {changeset['exam_column']}."
+            )
+            avg_col = changeset.get("average_column")
+            if avg_col:
+                detail += f" Average column {avg_col} will include it."
+            self.detail_label.configure(text=detail)
+            rows = changeset.get("changes", [])
+            if rows:
+                for change in rows:
+                    old = change.get("old")
+                    mark = str(change["new"]) if old is None else f"{old} → {change['new']}"
+                    self.marks_tree.insert(
+                        "",
+                        "end",
+                        values=(change["student_name"], mark, change["cell"]),
+                    )
+                self.marks_frame.grid()
+            else:
+                self.marks_frame.grid_remove()
+            warnings = changeset.get("warnings", [])
+            if warnings:
+                self.notes_label.configure(
+                    text="Notes:\n" + "\n".join(f"• {warning}" for warning in warnings)
+                )
+                self.notes_label.grid()
+            else:
+                self.notes_label.grid_remove()
+            self.working_label.configure(text=f"Working copy: {changeset['staging_workbook']}")
+            self.working_label.grid()
+            return
+
+        self.marks_frame.grid_remove()
+        self.notes_label.grid_remove()
+        self.working_label.grid_remove()
+        result = self.state.last_result
+        if result is None:
+            self.summary_label.configure(text="Nothing staged yet.", style="Summary.TLabel")
+            self.detail_label.configure(
+                text="Choose a gradebook and marks file, then click Preview changes. "
+                "Your original workbook is never changed until you click Looks good."
+            )
+        elif result["kind"] == "saved":
+            self.summary_label.configure(
+                text=f"Saved. {result['summary_text']}", style="Success.TLabel"
+            )
+            self.detail_label.configure(
+                text=f"Previous version kept as checkpoint: {result['checkpoint']}. "
+                "You can undo this change."
+            )
+        elif result["kind"] == "undone":
+            self.summary_label.configure(text=result["summary_text"], style="Success.TLabel")
+            self.detail_label.configure(text="The workbook is back to its previous saved version.")
+        else:
+            self.summary_label.configure(text="Preview discarded.", style="Summary.TLabel")
+            self.detail_label.configure(
+                text="The staged copy was removed. Your original workbook is unchanged."
+            )
+
+    def _update_controls(self) -> None:
+        preview_open = self.state.has_open_preview
+        inspection = self.state.inspection
+        pick_state = "disabled" if preview_open else "normal"
+        self.choose_workbook_button.configure(state=pick_state)
+        self.choose_marks_button.configure(state=pick_state)
+        self.exam_entry.configure(state=pick_state)
+        if preview_open:
+            self.sheet_combo.configure(state="disabled")
+        elif inspection is not None:
+            self.sheet_combo.configure(state="disabled")
+        elif self.state.workbook_path is not None and self.state.visible_sheets:
+            self.sheet_combo.configure(state="readonly")
+        else:
+            self.sheet_combo.configure(state="disabled")
+
+        can_preview = bool(
+            not preview_open
+            and self.state.workbook_path is not None
+            and inspection is not None
+            and self.state.marks_path is not None
+        )
+        self.preview_button.configure(state="normal" if can_preview else "disabled")
+        self.approve_button.configure(state="normal" if preview_open else "disabled")
+        self.discard_button.configure(state="normal" if preview_open else "disabled")
+        self.undo_button.configure(state="normal" if self.state.can_undo else "disabled")
+        history = self.state.history
+        if not history:
+            history_text = "No saved versions yet."
+        elif len(history) == 1:
+            history_text = "1 saved version"
+        else:
+            history_text = f"{len(history)} saved versions"
+        self.history_label.configure(text=history_text)
+
+
+def run_app() -> int:
+    root = _create_root()
+    root.title("Sheetwright")
+    root.update_idletasks()
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    width = min(1000, max(860, screen_w - 60))
+    height = min(820, max(600, screen_h - 70))
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, (screen_h - height) // 3)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+    root.minsize(min(860, width), min(620, height))
+    SheetwrightApp(root)
+    root.mainloop()
+    return 0

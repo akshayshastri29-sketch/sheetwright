@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Anything written. One tidy sheet."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["openpyxl>=3.1.5,<4"]
+dependencies = ["openpyxl>=3.1.5,<4", "tkinterdnd2>=0.7.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=9.2.0", "ruff>=0.17.8"]
