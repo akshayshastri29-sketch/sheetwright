@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from openpyxl.utils import get_column_letter
+
 from . import storage, workbook
 from .errors import ConflictError, SheetwrightError
 from .table import (
@@ -108,6 +110,33 @@ def init_gradebook(roster_path, out_path) -> dict:
         "path": str(out_path),
         "students": len(students),
         "summary_text": f"Created {out_path.name} with {len(students)} students.",
+    }
+
+
+def inspect_workbook(workbook_path, sheet_name: str | None = None) -> dict:
+    """Describe a gradebook's detected layout and students without changing it."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    layout = workbook.inspect_gradebook(workbook_path, sheet_name=sheet_name)
+    avg_col = layout["avg_col"]
+    id_col = layout["id_col"]
+    return {
+        "path": str(workbook_path),
+        "workbook_name": workbook_path.name,
+        "sheet": layout["sheet_name"],
+        "kind": layout["kind"],
+        "student_count": len(layout["students"]),
+        "students": [
+            {"row": student["row"], "id": student["id"], "name": student["name"]}
+            for student in layout["students"]
+        ],
+        "exam_columns": [
+            {"name": exam["name"], "column": get_column_letter(exam["col"])}
+            for exam in layout["exam_cols"]
+        ],
+        "average_column": get_column_letter(avg_col) if avg_col is not None else None,
+        "id_column": get_column_letter(id_col) if id_col is not None else None,
+        "id_hidden": layout.get("id_hidden"),
+        "id_source": layout["id_source"],
     }
 
 
@@ -313,6 +342,7 @@ def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = No
             "sheet": layout["sheet_name"],
             "exam": exam_name,
             "exam_column": result["exam_column"],
+            "average_column": result.get("average_column"),
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "base_sha256": base_hash,
             "staged_sha256": staged_hash,
@@ -383,6 +413,21 @@ def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) 
         value = change.get("new")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise invalid
+    return changeset
+
+
+def get_staged_preview(workbook_path, staging_id: str) -> dict:
+    """Return a staged change for display, leaving the workbook and staging copy alone."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    staging_folder = storage.staging_dir(workbook_path, staging_id)
+    changeset_path = staging_folder / "changeset.json"
+    if not changeset_path.exists():
+        raise SheetwrightError(f"No staged change '{staging_id}' found for {workbook_path.name}.")
+    changeset = _load_changeset(changeset_path, staging_id, workbook_path)
+    staged_wb = staging_folder / "workbook.xlsx"
+    if not staged_wb.exists():
+        raise SheetwrightError(f"Staged workbook is missing for '{staging_id}'.")
+    changeset["staging_workbook"] = str(staged_wb)
     return changeset
 
 

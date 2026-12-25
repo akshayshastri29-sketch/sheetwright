@@ -40,29 +40,35 @@ python -m pip install -e ".[dev]"
 # 1. Create a gradebook from a class roster (CSV or XLSX with Name, optional Student ID)
 sheetwright init --roster class.csv --out Gradebook.xlsx
 
-# 2. Add marks for a new exam (CSV or XLSX with Student/Student ID and mark column)
+# 2. See what Sheetwright understands about a workbook (read-only)
+sheetwright inspect --workbook Gradebook.xlsx
+
+# 3. Add marks for a new exam (CSV or XLSX with Student/Student ID and mark column)
 # Works on a workbook from `init` or a professor's existing gradebook.
 # If several sheets look like gradebooks, choose one with --sheet "Sheet name".
+# Prints a plain-English preview of each mark and cell before saving.
 sheetwright add --workbook Gradebook.xlsx --exam "Exam 2" --marks exam2.csv
 
-# 3. Review the staged copy, then save it (original is never touched before this)
+# 4. Re-show the staged preview any time, then save it (original is never touched before this)
+sheetwright preview --workbook Gradebook.xlsx --staging <staging-id>
 sheetwright approve --workbook Gradebook.xlsx --staging <staging-id>
 
-# 4. History and one-command undo
+# 5. History and one-command undo
 sheetwright history --workbook Gradebook.xlsx
 sheetwright undo --workbook Gradebook.xlsx
 ```
 
 What is guaranteed in this prototype:
 
-- `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`.
+- `inspect` is read-only and shows the detected sheet, layout, students, existing exams, Average column, and Student ID status.
+- `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. `preview` re-displays that staged change without modifying anything.
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
 - Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
 
 ### Existing gradebooks
 
-`add` can also work on an `.xlsx` gradebook that Sheetwright did not create. It looks for one visible sheet whose row 1 has a Student/Name header, exam columns with numeric marks (or formulas), and optionally an Average column. When it edits the staging copy, it:
+`add` and `inspect` can also work on an `.xlsx` gradebook that Sheetwright did not create. They look for one visible sheet whose row 1 has a Student/Name header, exam columns with numeric marks (or formulas), and optionally an Average column. When `add` edits the staging copy, it:
 
 - appends the new exam column to the right of the existing columns, without inserting or moving old columns;
 - copies the existing header and mark styles, and leaves existing marks, other formulas, and other sheets untouched;
