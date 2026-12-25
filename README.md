@@ -63,7 +63,7 @@ sheetwright init --roster class.csv --out Gradebook.xlsx
 # 2. See what Sheetwright understands about a workbook (read-only)
 sheetwright inspect --workbook Gradebook.xlsx
 
-# 3. Add marks for a new exam (CSV, XLSX, Word .docx, or PDF)
+# 3. Add a new exam, or update an exam the workbook already has (CSV, XLSX, Word .docx, or PDF)
 # Works on a workbook from `init` or a professor's existing gradebook.
 # If several sheets look like gradebooks, choose one with --sheet "Sheet name".
 # Prints a plain-English preview of each mark and cell before saving.
@@ -81,11 +81,11 @@ sheetwright undo --workbook Gradebook.xlsx
 What is guaranteed in this prototype:
 
 - `inspect` is read-only and shows the detected sheet, layout, students, existing exams, Average column, and Student ID status.
-- `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. `preview` re-displays that staged change without modifying anything.
+- `add` works on a staging copy under `.sheetwright/<workbook-name>/staging/`; the original workbook is unchanged until `approve`. It prints a plain-English preview listing the new exam column, Average update, each student's mark and cell, and any notes. If the exam name matches an existing exam column (ignoring upper/lower case), `add` previews the corrections instead: added, changed, and unchanged marks are reported, blank cells in the marks file are left unchanged, and nothing is saved when every mark already matches. `preview` re-displays that staged change without modifying anything.
 - `approve` refuses if the original was changed by hand, looks open in Excel, or the staged copy was tampered with. It keeps the previous version in `Versions/` next to the workbook and records checkpoints per workbook in `.sheetwright/<workbook-name>/history.json`.
 - `undo` restores the previous version and saves the current one as a checkpoint first, so nothing is lost.
 - `app` opens the local desktop shell for the same staging → preview → approve/discard/undo loop, with a unified **Drop anything** intake that recognizes gradebooks, marks files, and class rosters (and creates a new gradebook from a roster in-app); marks in a preview can be corrected, added for missing students, or cleared before saving while the summary updates live; **Discard preview** removes only the staged copy, and **History…** lists saved checkpoints and restores any chosen one after keeping the current workbook as a checkpoint. Missing or tampered checkpoints are refused, and restore is blocked while a preview is open.
-- `add` accepts marks from CSV, XLSX, Word `.docx`, and PDF files. Unknown students, ambiguous names, duplicate conflicting marks, invalid marks, and an exam that already exists are reported as conflicts — nothing is guessed.
+- `add` accepts marks from CSV, XLSX, Word `.docx`, and PDF files. Unknown students, ambiguous names, duplicate conflicting marks, and invalid marks are reported as conflicts — nothing is guessed. Updating an existing exam refuses formula or non-numeric mark cells and makes no changes when the marks already match.
 
 ### Marks from Word and PDF
 
@@ -100,6 +100,7 @@ Marks files can be `.docx` or `.pdf` instead of CSV/Excel:
 `add` and `inspect` can also work on an `.xlsx` gradebook that Sheetwright did not create. They look for one visible sheet whose row 1 has a Student/Name header, exam columns with numeric marks (or formulas), and optionally an Average column. When `add` edits the staging copy, it:
 
 - appends the new exam column to the right of the existing columns, without inserting or moving old columns;
+- updates marks in place when the exam name matches an existing exam column, keeping Average formulas, styles, other columns, and other sheets unchanged;
 - copies the existing header and mark styles, and leaves existing marks, other formulas, and other sheets untouched;
 - adds a hidden Student ID column (generated from row order) if the workbook has none, so later exams link to the same students;
 - extends an Average formula only when every row uses a simple `AVERAGE` over exactly all exam columns (or `IFERROR(AVERAGE(...), "")`). Custom/weighted/partial Average formulas, non-numeric extra columns, missing headers, and ambiguous layouts are refused instead of guessed;

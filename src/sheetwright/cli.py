@@ -49,29 +49,39 @@ def _print_inspection(summary: dict) -> None:
         visibility = "hidden" if summary.get("id_hidden") else "visible"
         print(f"Student ID column: {id_col} ({visibility})")
     else:
-        print("Student ID column: none yet — a hidden one will be added when you add an exam")
+        print(
+            "Student ID column: none yet — a hidden one will be added when you "
+            "add or update an exam"
+        )
 
 
 def _print_staged_preview(changeset: dict, workbook_arg: str, heading: str = "Preview") -> None:
     print(f"{heading}: {changeset['summary_text']}")
+    action = changeset.get("exam_action", "add")
+    exam_phrase = "updating existing exam" if action == "update" else "new exam"
     print(
-        f"Sheet: {changeset['sheet']} — new exam '{changeset['exam']}' "
+        f"Sheet: {changeset['sheet']} — {exam_phrase} '{changeset['exam']}' "
         f"in column {changeset['exam_column']}"
     )
     avg_col = changeset.get("average_column")
     if avg_col:
-        print(f"Average column: {avg_col} (formulas will include {changeset['exam']})")
+        if action == "update":
+            print(f"Average column: {avg_col} (formulas stay unchanged)")
+        else:
+            print(f"Average column: {avg_col} (formulas will include {changeset['exam']})")
     changes = changeset.get("changes", [])
     if changes:
-        print(f"Marks to add ({len(changes)}):")
+        heading = "Marks to change" if action == "update" else "Marks to add"
+        print(f"{heading} ({len(changes)}):")
         for change in changes:
             old = change.get("old")
-            if old is None:
-                print(f"  {change['student_name']} — {change['new']} (cell {change['cell']})")
+            new = change.get("new")
+            if new is None:
+                print(f"  {change['student_name']} — {old} → (blank) (cell {change['cell']})")
+            elif old is None:
+                print(f"  {change['student_name']} — {new} (cell {change['cell']})")
             else:
-                print(
-                    f"  {change['student_name']} — {old} → {change['new']} (cell {change['cell']})"
-                )
+                print(f"  {change['student_name']} — {old} → {new} (cell {change['cell']})")
     warnings = changeset.get("warnings", [])
     if warnings:
         print("Notes:")
@@ -106,10 +116,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     add_cmd = sub.add_parser(
-        "add", help="Stage a new exam from a marks file (CSV, XLSX, Word, or PDF)."
+        "add",
+        help="Stage a new exam or update an existing exam from a marks file "
+        "(CSV, XLSX, Word, or PDF).",
     )
     add_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
-    add_cmd.add_argument("--exam", required=True, help="Name of the exam to add.")
+    add_cmd.add_argument("--exam", required=True, help="Name of the exam to add or update.")
     add_cmd.add_argument("--marks", required=True, help="Marks CSV, XLSX, DOCX, or PDF file.")
     add_cmd.add_argument(
         "--sheet",

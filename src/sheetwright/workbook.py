@@ -707,6 +707,61 @@ def add_exam_to_workbook(
         wb.close()
 
 
+def update_exam_cells(
+    path: Path,
+    sheet_name: str,
+    exam_column: str,
+    changes: list[dict],
+) -> None:
+    """Edit cells in an existing exam column of the staging copy only."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open staged workbook {path.name}: {exc}") from exc
+    try:
+        if sheet_name not in wb.sheetnames:
+            raise SheetwrightError(f"{path.name} has no sheet called '{sheet_name}'.")
+        ws = wb[sheet_name]
+        for change in changes:
+            cell_ref = change["cell"]
+            cell = ws[cell_ref]
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                raise SheetwrightError(
+                    f"Cell {cell_ref} has a formula; Sheetwright will not overwrite it."
+                )
+            old = change.get("old")
+            if cell.value != old:
+                raise SheetwrightError(
+                    f"Cell {cell_ref} does not match the previewed original value."
+                )
+            cell.value = change.get("new")
+        wb.calculation.fullCalcOnLoad = True
+        wb.save(path)
+    finally:
+        wb.close()
+
+
+def ensure_hidden_id_column(path: Path, sheet_name: str) -> bool:
+    """Add the hidden Student ID column to an existing layout if it has none."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open staged workbook {path.name}: {exc}") from exc
+    try:
+        layout = _inspect_wb(wb, path.name, sheet_name)
+        if layout["kind"] != "existing" or layout["id_col"] is not None:
+            return False
+        ws = wb[layout["sheet_name"]]
+        _add_hidden_id_column(ws, layout, layout["last_col"] + 1)
+        wb.calculation.fullCalcOnLoad = True
+        wb.save(path)
+        return True
+    finally:
+        wb.close()
+
+
 def validate_staged(
     path: Path,
     exam_name: str,

@@ -255,8 +255,10 @@ def _read_marks(
     marks_path: Path,
     exam_name: str,
     layout: dict,
+    updating: bool = False,
 ) -> tuple[list[dict], list[str], int, list[str]]:
     """Match marks to students. Returns (marks, warnings, blank count, blank id keys)."""
+    verb = "update" if updating else "add"
     headers, rows = read_table(marks_path)
     id_idx, name_idx = find_identity_columns(headers)
     raw_id_idx = id_idx
@@ -373,7 +375,7 @@ def _read_marks(
 
     if issues:
         raise ConflictError(
-            f"Could not add '{exam_name}' — fix these first:\n - " + "\n - ".join(issues),
+            f"Could not {verb} '{exam_name}' — fix these first:\n - " + "\n - ".join(issues),
             issues=issues,
         )
 
@@ -386,7 +388,10 @@ def _read_marks(
         if value is None:
             blanks += 1
             blank_keys.append(student["id_key"])
-            warnings.append(f"Row {item['row']} ({student['name']}): no mark — left blank.")
+            if updating:
+                warnings.append(f"Row {item['row']} ({student['name']}): no mark — left unchanged.")
+            else:
+                warnings.append(f"Row {item['row']} ({student['name']}): no mark — left blank.")
             continue
         marks.append(
             {
@@ -398,7 +403,7 @@ def _read_marks(
             }
         )
     if not marks:
-        raise ConflictError(f"Marks file has no marks to add for '{exam_name}'.")
+        raise ConflictError(f"Marks file has no marks to {verb} for '{exam_name}'.")
     return marks, warnings, blanks, blank_keys
 
 
@@ -449,9 +454,7 @@ def _summarize_exam(changeset: dict) -> dict:
         deleted = sum(
             1 for change in changes if change.get("old") is not None and change.get("new") is None
         )
-        blanks = sum(
-            1 for cell in draft_blanks if cell not in by_cell or by_cell[cell].get("new") is None
-        )
+        blanks = sum(1 for cell in draft_blanks if cell not in by_cell)
     else:
         added = sum(1 for change in changes if change.get("new") is not None)
         changed = sum(
@@ -479,8 +482,40 @@ def _summarize_exam(changeset: dict) -> dict:
     return changeset
 
 
+def _existing_exam_values(workbook_path: Path, layout: dict, exam: dict) -> dict:
+    """Read current marks for an existing exam, refusing formulas or non-numbers."""
+    try:
+        wb = load_workbook(workbook_path)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open workbook {workbook_path.name}: {exc}") from exc
+    try:
+        ws = wb[layout["sheet_name"]]
+        values: dict[str, object] = {}
+        for student in layout["students"]:
+            cell = ws.cell(row=student["row"], column=exam["col"])
+            value = cell.value
+            if isinstance(value, str) and value.startswith("="):
+                raise SheetwrightError(
+                    f"{workbook_path.name}: exam '{exam['name']}' has a formula for "
+                    f"{student['name']} at cell {cell.coordinate}; Sheetwright will not "
+                    "overwrite formulas when updating marks."
+                )
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+            ):
+                raise SheetwrightError(
+                    f"{workbook_path.name}: exam '{exam['name']}' has a non-numeric value "
+                    f"for {student['name']} at cell {cell.coordinate}; "
+                    "this layout is not supported."
+                )
+            values[student["id_key"]] = value
+        return values
+    finally:
+        wb.close()
+
+
 def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = None) -> dict:
-    """Prepare a working copy that adds an exam; the original is never touched."""
+    """Prepare a working copy that adds a new exam or updates an existing one."""
     workbook_path = _require_xlsx(workbook_path, "Workbook")
     marks_path = _require_file(Path(marks_path), "Marks file")
     exam_name = clean_text(exam_name)
@@ -490,13 +525,43 @@ def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = No
     base_hash = storage.sha256_file(workbook_path)
     layout = workbook.inspect_gradebook(workbook_path, sheet_name=sheet_name)
     norm_exam = norm_header(exam_name)
-    for exam in layout["exam_cols"]:
-        if norm_header(exam["name"]) == norm_exam:
-            raise ConflictError(
-                f"An exam called '{exam['name']}' already exists in {workbook_path.name}."
-            )
+    existing_exam = next(
+        (exam for exam in layout["exam_cols"] if norm_header(exam["name"]) == norm_exam),
+        None,
+    )
+    action = "update" if existing_exam is not None else "add"
+    display_exam = existing_exam["name"] if existing_exam is not None else exam_name
+    existing_values: dict[str, object] = {}
+    if existing_exam is not None:
+        existing_values = _existing_exam_values(workbook_path, layout, existing_exam)
 
-    marks, warnings, blanks, blank_keys = _read_marks(marks_path, exam_name, layout)
+    marks, warnings, blanks, blank_keys = _read_marks(
+        marks_path, display_exam, layout, updating=action == "update"
+    )
+    student_by_key = {student["id_key"]: student for student in layout["students"]}
+    if existing_exam is not None:
+        exam_col = get_column_letter(existing_exam["col"])
+        planned_changes: list[dict] = []
+        for mark in marks:
+            student = student_by_key[mark["id_key"]]
+            old_value = existing_values[mark["id_key"]]
+            if old_value == mark["value"]:
+                continue
+            planned_changes.append(
+                {
+                    "student_id": student["id"],
+                    "student_name": student["name"],
+                    "row": student["row"],
+                    "cell": f"{exam_col}{student['row']}",
+                    "old": old_value,
+                    "new": mark["value"],
+                }
+            )
+        if not planned_changes:
+            raise ConflictError(
+                f"No changes needed for '{display_exam}': every mark in {marks_path.name} "
+                f"already matches {workbook_path.name}."
+            )
 
     staging_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:6]
     staging_folder = storage.staging_dir(workbook_path, staging_id)
@@ -515,36 +580,56 @@ def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = No
                 "The workbook changed while the preview was being prepared. "
                 "Nothing was saved — run add again."
             )
-        result = workbook.add_exam_to_workbook(
-            staged_wb, exam_name, marks, sheet_name=layout["sheet_name"]
-        )
+        if existing_exam is not None:
+            workbook.update_exam_cells(staged_wb, layout["sheet_name"], exam_col, planned_changes)
+            workbook.ensure_hidden_id_column(staged_wb, layout["sheet_name"])
+            changes = planned_changes
+            average_column = (
+                get_column_letter(layout["avg_col"]) if layout["avg_col"] is not None else None
+            )
+        else:
+            result = workbook.add_exam_to_workbook(
+                staged_wb, display_exam, marks, sheet_name=layout["sheet_name"]
+            )
+            changes = result["changes"]
+            exam_col = result["exam_column"]
+            average_column = result.get("average_column")
         staged_hash = storage.sha256_file(staged_wb)
-        changes = result["changes"]
-        exam_col: str = result["exam_column"]
-        student_by_key = {student["id_key"]: student for student in layout["students"]}
         preview_marks = {student["id"]: None for student in layout["students"]}
+        if existing_exam is not None:
+            for student in layout["students"]:
+                preview_marks[student["id"]] = existing_values[student["id_key"]]
         for mark in marks:
             preview_marks[mark["student_id"]] = mark["value"]
         changeset = {
             "kind": "exam",
-            "exam_action": "add",
+            "exam_action": action,
             "staging_id": staging_id,
             "workbook": str(workbook_path),
             "workbook_name": workbook_path.name,
             "sheet": layout["sheet_name"],
-            "exam": exam_name,
+            "exam": display_exam,
             "exam_column": exam_col,
-            "average_column": result.get("average_column"),
+            "average_column": average_column,
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "base_sha256": base_hash,
             "staged_sha256": staged_hash,
-            "label": f"Before {exam_name} marks were added",
+            "label": (
+                f"Before {display_exam} marks were updated"
+                if existing_exam is not None
+                else f"Before {display_exam} marks were added"
+            ),
             "changes": changes,
-            "draft_base": {change["cell"]: change["new"] for change in changes},
             "draft_blanks": [f"{exam_col}{student_by_key[key]['row']}" for key in blank_keys],
             "preview_marks": preview_marks,
             "warnings": warnings,
         }
+        if existing_exam is not None:
+            changeset["original_marks"] = {
+                student["id"]: existing_values[student["id_key"]] for student in layout["students"]
+            }
+        else:
+            changeset["draft_base"] = {change["cell"]: change["new"] for change in changes}
         _summarize_exam(changeset)
         storage.write_json_atomic(staging_folder / "changeset.json", changeset)
     except OSError as exc:
@@ -716,8 +801,22 @@ def edit_staged_mark(workbook_path, staging_id: str, student_id, new_value) -> d
                 prospective[existing_index] = entry
             else:
                 prospective.append(entry)
-        if not any(change.get("new") is not None for change in prospective):
+        prospective_marks = (
+            dict(changeset["preview_marks"])
+            if isinstance(changeset.get("preview_marks"), dict)
+            else {}
+        )
+        prospective_marks[student["id"]] = mark
+        if prospective_marks:
+            if not any(value is not None for value in prospective_marks.values()):
+                raise SheetwrightError("Keep at least one mark in this exam before saving.")
+        elif not any(change.get("new") is not None for change in prospective):
             raise SheetwrightError("Keep at least one mark in this exam before saving.")
+        if not prospective:
+            raise SheetwrightError(
+                "No changes left for this exam — discard the preview if you "
+                "do not want to save anything."
+            )
         ws[cell_ref] = mark
         try:
             wb.save(staged_wb)
@@ -728,9 +827,8 @@ def edit_staged_mark(workbook_path, staging_id: str, student_id, new_value) -> d
 
     changeset["changes"] = prospective
     changeset["staged_sha256"] = storage.sha256_file(staged_wb)
-    preview_marks = changeset.get("preview_marks")
-    if isinstance(preview_marks, dict):
-        preview_marks[student["id"]] = mark
+    if isinstance(changeset.get("preview_marks"), dict):
+        changeset["preview_marks"][student["id"]] = mark
     _summarize_exam(changeset)
     storage.write_json_atomic(changeset_path, changeset)
     changeset["staging_workbook"] = str(staged_wb)
