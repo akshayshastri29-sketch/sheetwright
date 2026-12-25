@@ -1042,7 +1042,7 @@ class SheetwrightApp:
         if action == "update":
             detail = (
                 f"Sheet: {changeset['sheet']} — updating existing exam '{changeset['exam']}' "
-                f"in column {changeset['exam_column']}."
+                f"in column {changeset['exam_column']}. Average formulas stay unchanged."
             )
         else:
             detail = (
@@ -1060,6 +1060,7 @@ class SheetwrightApp:
         changes = changeset.get("changes", [])
         changes_by_cell = {change["cell"]: change for change in changes}
         preview_marks = changeset.get("preview_marks") or {}
+        original_marks = changeset.get("original_marks") or {}
         exam_col = changeset["exam_column"]
         for student in students:
             cell = f"{exam_col}{student['row']}"
@@ -1071,9 +1072,10 @@ class SheetwrightApp:
             else:
                 final = None
             old = change.get("old") if change is not None else None
-            before = "—" if old is None else str(old)
+            original = original_marks.get(student["id"], old)
+            before = "—" if original is None else str(original)
             if final is None:
-                mark_text = "(blank)"
+                mark_text = f"{old} → (blank)" if old is not None else "(blank)"
             elif old is not None and old != final:
                 mark_text = f"{old} → {final}"
             else:

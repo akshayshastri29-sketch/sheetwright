@@ -128,7 +128,7 @@ def test_add_reports_non_numeric_and_negative_marks(write_csv, tmp_path):
     assert _staging_items(out) == []
 
 
-def test_add_rejects_exam_that_already_exists(write_csv, tmp_path):
+def test_repeating_existing_exam_with_same_marks_reports_no_changes(write_csv, tmp_path):
     out = _make_gradebook(write_csv, tmp_path)
     marks = _marks(
         write_csv,
@@ -137,11 +137,14 @@ def test_add_rejects_exam_that_already_exists(write_csv, tmp_path):
     )
     first = stage_exam(out, "Exam 1", marks)
     approve_staging(out, first["staging_id"])
+    original = out.read_bytes()
 
     with pytest.raises(ConflictError) as excinfo:
         stage_exam(out, "exam 1", marks)
 
-    assert "already exists" in str(excinfo.value)
+    assert "No changes needed for 'Exam 1'" in str(excinfo.value)
+    assert out.read_bytes() == original
+    assert _staging_items(out) == []
 
 
 def test_add_multi_column_marks_requires_matching_exam_column(write_csv, tmp_path):
