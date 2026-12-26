@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=9.2.0", "ruff>=0.17.8"]
+build = ["pyinstaller>=6.0,<7"]
 
 [project.scripts]
 sheetwright = "sheetwright.cli:main"

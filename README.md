@@ -4,7 +4,7 @@
 
 Sheetwright is a local-first Windows app for professors and anyone else who lives in spreadsheets. Drop in a file, snap a photo, or just speak — and get back a tidy Excel workbook in the layout you already use, faster than typing it by hand.
 
-> **Status:** early prototype. The core loop works through a command-line interface and a local Tkinter desktop shell, including marks from CSV, Excel, Word, and text PDF files, updating an existing exam, editing marks in a preview, updating a class roster, and offline voice entry for marks on Windows; the packaged Windows installer and photo/scan readers are not built yet.
+> **Status:** early prototype. The core loop works through a command-line interface and a local Tkinter desktop shell, including marks from CSV, Excel, Word, and text PDF files, updating an existing exam, editing marks in a preview, updating a class roster, offline voice entry for marks on Windows, and a per-user Windows installer built locally or as a CI artifact; photo/scan readers, code signing, and public releases are not built yet.
 
 ## What it will do
 
@@ -26,11 +26,14 @@ Sheetwright is a local-first Windows app for professors and anyone else who live
 - [`roadmap.md`](roadmap.md) — the product plan in nine parts: the promise, the professor's experience, the speed target, the layout model, inputs, safe saving, app components, build order, and success measures.
 - `Sheetwright.xlsx` — a tiny synthetic gradebook used as a sample file. All names are fictional.
 - `src/sheetwright/` — the core-loop prototype and its `sheetwright` command-line interface.
+- `packaging/windows/` — PyInstaller and Inno Setup files, build script, and packaged-app smoke test.
 - `tests/` — synthetic tests for the core loop and safety checks.
 
 ## Open the desktop app
 
-After installing with `pip install -e ".[dev]"` from the steps below:
+If you installed Sheetwright with the Windows installer, open **Sheetwright** from the Start menu. The installed `Sheetwright.exe` opens the desktop window when double-clicked and also accepts the command-line commands below.
+
+From a source checkout, after installing with `pip install -e ".[dev]"` from the steps below:
 
 ```powershell
 sheetwright app
@@ -161,5 +164,20 @@ pytest
 ```
 
 CI runs the same lint, format, and test checks on `windows-latest` for every pull request and push to `main`.
+
+### Build the Windows app and installer locally
+
+The installer is built with PyInstaller (standalone `Sheetwright.exe`) and Inno Setup 6 (per-user setup). From the repository root with the virtual environment active:
+
+```powershell
+python -m pip install -e ".[dev,build]"
+winget install --id JRSoftware.InnoSetup --exact --scope user
+python packaging\windows\build.py
+python packaging\windows\smoke_test.py
+```
+
+The build creates `dist\Sheetwright\Sheetwright.exe` and `dist\Sheetwright (Setup).exe`. Double-click the setup file to install Sheetwright for the current user: it needs no admin rights, installs under the current user's local Programs folder, adds a Start-menu shortcut, and registers an uninstall entry in Windows Settings → Apps. `build.py` finds Inno Setup automatically or accepts `--iscc PATH`; use `--skip-installer` to build only the standalone app. The smoke test runs the packaged executable with `--version`, creates a tiny synthetic gradebook, adds and updates an exam, and checks the saved workbook and checkpoint.
+
+`dist/`, `build/`, and `*.exe` stay out of git. The GitHub Actions workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) builds and smoke-tests the app on pull requests, pushes to `main`, and manual runs, then uploads the installer as the `Sheetwright-Setup` workflow artifact for download from the Actions run. It does not sign or publish a release; public releases remain a later, deliberate step.
 
 Team workflow, commit rules, and release process are in [`GITHUB_PRACTICES.md`](GITHUB_PRACTICES.md); the detailed staged CI/CD approach is in [`CI_CD_PLAN.md`](CI_CD_PLAN.md).
