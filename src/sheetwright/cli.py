@@ -57,6 +57,41 @@ def _print_inspection(summary: dict) -> None:
 
 def _print_staged_preview(changeset: dict, workbook_arg: str, heading: str = "Preview") -> None:
     print(f"{heading}: {changeset['summary_text']}")
+    if changeset.get("kind") == "roster":
+        print(f"Sheet: {changeset['sheet']} — class roster update")
+        added = changeset.get("added_students", [])
+        if added:
+            print(f"Students to add ({len(added)}):")
+            for student in added:
+                print(
+                    f"  {student['student_name']} — Student ID {student['student_id']} "
+                    f"(row {student['row']})"
+                )
+        renamed = changeset.get("renamed_students", [])
+        if renamed:
+            print(f"Students to rename ({len(renamed)}):")
+            for student in renamed:
+                print(
+                    f"  {student['old_name']} → {student['new_name']} — "
+                    f"Student ID {student['student_id']} (row {student['row']})"
+                )
+        missing = changeset.get("missing_students", [])
+        if missing:
+            print(f"In the workbook but not the new roster ({len(missing)}) — kept unchanged:")
+            for student in missing:
+                print(
+                    f"  {student['student_name']} — Student ID {student['student_id']} "
+                    f"(row {student['row']})"
+                )
+        for warning in changeset.get("warnings", []):
+            print(f"Note: {warning}")
+        print(f"Original untouched: {workbook_arg}")
+        print(f"Working copy: {changeset['staging_workbook']}")
+        print(
+            f"Approve with: sheetwright approve --workbook {workbook_arg} "
+            f"--staging {changeset['staging_id']}"
+        )
+        return
     action = changeset.get("exam_action", "add")
     exam_phrase = "updating existing exam" if action == "update" else "new exam"
     print(
@@ -129,6 +164,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
     )
 
+    roster_cmd = sub.add_parser(
+        "update-roster",
+        help="Stage adding/renaming students from an updated class roster.",
+    )
+    roster_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
+    roster_cmd.add_argument("--roster", required=True, help="Updated roster CSV, XLSX, or DOCX.")
+    roster_cmd.add_argument(
+        "--sheet",
+        default=None,
+        help="Gradebook worksheet name (only needed when several sheets look like gradebooks).",
+    )
+
     preview_cmd = sub.add_parser("preview", help="Show a staged change in plain English.")
     preview_cmd.add_argument("--workbook", required=True, help="Existing gradebook workbook.")
     preview_cmd.add_argument("--staging", required=True, help="Staging id printed by add.")
@@ -159,6 +206,9 @@ def main(argv: list[str] | None = None) -> int:
             _print_inspection(summary)
         elif args.command == "add":
             changeset = engine.stage_exam(args.workbook, args.exam, args.marks, args.sheet)
+            _print_staged_preview(changeset, args.workbook, heading="Staged")
+        elif args.command == "update-roster":
+            changeset = engine.stage_roster_update(args.workbook, args.roster, args.sheet)
             _print_staged_preview(changeset, args.workbook, heading="Staged")
         elif args.command == "preview":
             changeset = engine.get_staged_preview(args.workbook, args.staging)

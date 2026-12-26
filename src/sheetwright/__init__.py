@@ -12,6 +12,7 @@ from .engine import (
     list_visible_sheets,
     restore_checkpoint,
     stage_exam,
+    stage_roster_update,
     undo_last,
 )
 from .errors import ConflictError, SheetwrightError
@@ -30,6 +31,7 @@ __all__ = [
     "list_visible_sheets",
     "restore_checkpoint",
     "stage_exam",
+    "stage_roster_update",
     "undo_last",
 ]
 __version__ = "0.1.0"
