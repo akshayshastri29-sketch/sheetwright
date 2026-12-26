@@ -6,10 +6,10 @@ import argparse
 import sys
 from datetime import datetime
 
-from . import engine
+from . import __version__, engine
 from .errors import ConflictError, SheetwrightError
 
-VERSION = "0.1.0"
+VERSION = __version__
 
 
 def _format_saved_at(value: str) -> str:
