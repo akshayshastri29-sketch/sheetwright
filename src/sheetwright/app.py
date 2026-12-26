@@ -269,7 +269,8 @@ class SheetwrightApp:
         self.choose_any_button.pack(side="left")
         ttk.Label(
             actions,
-            text="Class roster? Sheetwright offers to create a new gradebook.",
+            text="Class roster? Updates the open gradebook, or creates a new one when "
+            "none is open.",
             style="Meta.TLabel",
         ).pack(side="left", padx=(12, 0))
         self.intake_status_label = ttk.Label(
@@ -551,7 +552,7 @@ class SheetwrightApp:
 
     def _choose_roster(self) -> None:
         path = filedialog.askopenfilename(
-            title="Choose class roster",
+            title="Choose class roster for a new gradebook",
             filetypes=[
                 ("Class roster files", "*.csv *.xlsx *.docx"),
                 ("CSV", "*.csv"),
@@ -560,8 +561,24 @@ class SheetwrightApp:
                 ("All files", "*.*"),
             ],
         )
-        if path:
-            self._handle_any_file(path)
+        if not path:
+            return
+        try:
+            info = self.state.classify(path)
+        except SheetwrightError as exc:
+            self._set_notice(str(exc), "error")
+            self._refresh_all()
+            return
+        if info["kind"] != "roster":
+            self._set_notice(
+                f"“{info['name']}” does not look like a class roster. Choose a roster "
+                "with a Student/Name column, or drop your file anywhere to let Sheetwright "
+                "work out what it is.",
+                "error",
+            )
+            self._refresh_all()
+            return
+        self._prompt_create_gradebook(info)
 
     def _handle_any_file(self, path) -> dict | None:
         try:
@@ -574,7 +591,17 @@ class SheetwrightApp:
         if kind == "gradebook":
             self._load_workbook(info["path"])
         elif kind == "roster":
-            self._prompt_create_gradebook(info)
+            if self.state.workbook_path is not None:
+                try:
+                    self.state.prepare_roster_preview(info["path"])
+                except SheetwrightError as exc:
+                    self._set_notice(str(exc), "error")
+                    self._refresh_all()
+                    return info
+                self._set_notice("")
+                self._refresh_all()
+            else:
+                self._prompt_create_gradebook(info)
         else:
             try:
                 exam_name = self.state.choose_marks(info["path"])
@@ -927,11 +954,18 @@ class SheetwrightApp:
             text = f"Marks chosen: {marks.name}. Drop or choose a gradebook or class roster next."
         elif self.state.inspection is None:
             text = f"Gradebook chosen: {workbook.name}. Choose its sheet in 2 · Gradebook."
+        elif self.state.changeset is not None:
+            if self.state.changeset.get("kind") == "roster":
+                text = f"Roster preview for {workbook.name}. Review and save or discard it below."
+            else:
+                text = (
+                    f"Gradebook: {workbook.name} · Marks: {marks.name}. Review the preview below."
+                )
         elif marks is None:
             text = (
                 f"Gradebook ready: {workbook.name} "
                 f"({self.state.inspection['student_count']} students). "
-                "Drop or choose a marks file next."
+                "Drop or choose a marks file or updated class roster next."
             )
         else:
             text = (
@@ -992,7 +1026,10 @@ class SheetwrightApp:
         self._preview_rows = {}
         self._preview_values = {}
         if changeset is not None:
-            self._show_exam_preview(changeset)
+            if changeset.get("kind") == "roster":
+                self._show_roster_preview(changeset)
+            else:
+                self._show_exam_preview(changeset)
             return
 
         self._selected_preview_student = None
@@ -1118,6 +1155,45 @@ class SheetwrightApp:
         self.working_label.configure(text=f"Working copy: {changeset['staging_workbook']}")
         self.working_label.grid()
         self.marks_frame.grid()
+
+    def _show_roster_preview(self, changeset: dict) -> None:
+        self.summary_label.configure(text=changeset["summary_text"], style="Summary.TLabel")
+        self.detail_label.configure(
+            text=(
+                f"Sheet: {changeset['sheet']} — class roster update for "
+                f"{changeset.get('workbook_name', 'this workbook')}. Existing marks, hidden "
+                "Student IDs, formulas, and other sheets stay untouched."
+            )
+        )
+        self._selected_preview_student = None
+        self._sync_edit_bar()
+        self.marks_frame.grid_remove()
+
+        notes: list[str] = []
+        for student in changeset.get("renamed_students", []):
+            notes.append(
+                f"Renamed: {student['old_name']} → {student['new_name']} "
+                f"(Student ID {student['student_id']}, row {student['row']})."
+            )
+        for student in changeset.get("added_students", []):
+            notes.append(
+                f"New student: {student['student_name']} "
+                f"(Student ID {student['student_id']}) will be added in row {student['row']}."
+            )
+        for student in changeset.get("missing_students", []):
+            notes.append(
+                f"In the workbook but not the new roster (kept unchanged): "
+                f"{student['student_name']} (Student ID {student['student_id']}, "
+                f"row {student['row']})."
+            )
+        notes.extend(changeset.get("warnings", []))
+        if notes:
+            self.notes_label.configure(text="Notes:\n" + "\n".join(f"• {line}" for line in notes))
+            self.notes_label.grid()
+        else:
+            self.notes_label.grid_remove()
+        self.working_label.configure(text=f"Working copy: {changeset['staging_workbook']}")
+        self.working_label.grid()
 
     def _preview_row_selected(self, _event=None) -> None:
         selection = self.marks_tree.selection()

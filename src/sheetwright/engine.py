@@ -61,40 +61,70 @@ def _remove_checkpoint_file(workbook_path: Path, checkpoint_name: str) -> None:
         pass
 
 
-def _parse_roster(roster_path: Path) -> list[dict[str, str]]:
-    """Read and validate a roster table into student id/name pairs."""
+def _cleanup_staged_folder(workbook_path: Path, staging_folder: Path) -> None:
+    shutil.rmtree(staging_folder, ignore_errors=True)
+    try:
+        storage.staging_root(workbook_path).rmdir()
+    except OSError:
+        pass
+
+
+def _read_roster_rows(roster_path: Path) -> dict:
+    """Read a roster table, keeping Student IDs optional for update matching."""
     headers, rows = read_table(roster_path)
     id_idx, name_idx = find_identity_columns(headers)
     if name_idx is None:
         raise SheetwrightError(
             f"Roster file needs a 'Name' or 'Student Name' column. Found: {', '.join(headers)}"
         )
-    auto_ids = id_idx is None
-    students: list[dict[str, str]] = []
+    has_ids = id_idx is not None
+    students: list[dict] = []
     seen_ids: set[str] = set()
     seen_names: set[str] = set()
     for row_number, row in enumerate(rows, start=2):
         name = clean_text(row[name_idx] if name_idx < len(row) else None)
         if not name:
             raise SheetwrightError(f"Roster row {row_number}: missing student name.")
-        if auto_ids:
-            student_id = f"S{len(students) + 1:03d}"
-        else:
+        if has_ids:
             assert id_idx is not None
             student_id = clean_id(row[id_idx] if id_idx < len(row) else None)
             if not student_id:
                 raise SheetwrightError(f"Roster row {row_number}: missing Student ID for {name}.")
-        id_key = student_id.casefold()
-        if id_key in seen_ids:
-            raise SheetwrightError(f"Roster row {row_number}: duplicate Student ID '{student_id}'.")
-        seen_ids.add(id_key)
+            id_key = student_id.casefold()
+            if id_key in seen_ids:
+                raise SheetwrightError(
+                    f"Roster row {row_number}: duplicate Student ID '{student_id}'."
+                )
+            seen_ids.add(id_key)
+        else:
+            student_id = None
+            id_key = None
         name_key = normalize_name(name)
-        if name_key in seen_names and auto_ids:
+        if not has_ids and name_key in seen_names:
             raise SheetwrightError(f"Roster row {row_number}: duplicate student name '{name}'.")
         seen_names.add(name_key)
-        students.append({"id": student_id, "name": name})
+        students.append(
+            {
+                "row": row_number,
+                "id": student_id,
+                "id_key": id_key,
+                "name": name,
+                "name_key": name_key,
+            }
+        )
     if not students:
         raise SheetwrightError("Roster file has no student rows.")
+    return {"has_ids": has_ids, "students": students}
+
+
+def _parse_roster(roster_path: Path) -> list[dict[str, str]]:
+    """Read and validate a roster table into student id/name pairs."""
+    parsed = _read_roster_rows(roster_path)
+    has_ids = parsed["has_ids"]
+    students: list[dict[str, str]] = []
+    for entry in parsed["students"]:
+        student_id = entry["id"] if has_ids else f"S{len(students) + 1:03d}"
+        students.append({"id": student_id, "name": entry["name"]})
     return students
 
 
@@ -633,10 +663,264 @@ def stage_exam(workbook_path, exam_name, marks_path, sheet_name: str | None = No
         _summarize_exam(changeset)
         storage.write_json_atomic(staging_folder / "changeset.json", changeset)
     except OSError as exc:
-        shutil.rmtree(staging_folder, ignore_errors=True)
+        _cleanup_staged_folder(workbook_path, staging_folder)
         raise SheetwrightError(f"Could not prepare the working copy: {exc}") from exc
     except Exception:
-        shutil.rmtree(staging_folder, ignore_errors=True)
+        _cleanup_staged_folder(workbook_path, staging_folder)
+        raise
+    changeset["staging_workbook"] = str(staged_wb)
+    return changeset
+
+
+def _generated_id_factory(used_ids: set[str]):
+    """Return a callable that generates the next unused S001-style Student ID."""
+    max_number = 0
+    for key in used_ids:
+        match = re.fullmatch(r"s(\d+)", key)
+        if match:
+            max_number = max(max_number, int(match.group(1)))
+    counter = max_number + 1
+
+    def make() -> str:
+        nonlocal counter
+        while True:
+            candidate = f"S{counter:03d}"
+            counter += 1
+            if candidate.casefold() not in used_ids:
+                used_ids.add(candidate.casefold())
+                return candidate
+
+    return make
+
+
+def _roster_summary_text(summary: dict) -> str:
+    parts: list[str] = []
+    if summary["students_added"]:
+        count = summary["students_added"]
+        parts.append(f"adds {count} student" + ("" if count == 1 else "s"))
+    if summary["students_updated"]:
+        count = summary["students_updated"]
+        parts.append(f"renames {count} student" + ("" if count == 1 else "s"))
+    text = "Updates class roster: " + ", ".join(parts) + "."
+    missing = summary["students_missing"]
+    if missing:
+        noun = "student" if missing == 1 else "students"
+        verb = "is" if missing == 1 else "are"
+        text += f" {missing} {noun} in the workbook {verb} not in the new roster — kept unchanged."
+    return text
+
+
+def stage_roster_update(workbook_path, roster_path, sheet_name: str | None = None) -> dict:
+    """Stage adding/renaming students from a roster; the original is never touched."""
+    workbook_path = _require_xlsx(workbook_path, "Workbook")
+    roster_path = _require_file(Path(roster_path), "Roster file")
+    base_hash = storage.sha256_file(workbook_path)
+    layout = workbook.inspect_gradebook(workbook_path, sheet_name=sheet_name)
+    parsed = _read_roster_rows(roster_path)
+    entries = parsed["students"]
+    has_roster_ids = parsed["has_ids"]
+    existing = layout["students"]
+    has_workbook_ids = layout.get("id_source") == "workbook"
+
+    by_id = {student["id_key"]: student for student in existing}
+    by_name: dict[str, list[dict]] = defaultdict(list)
+    for student in existing:
+        by_name[student["name_key"]].append(student)
+
+    matched_rows: set[int] = set()
+    renamed: list[dict] = []
+    added_plan: list[dict] = []
+    existing_ids_by_row: dict[int, str] = {}
+
+    if has_workbook_ids and has_roster_ids:
+        for entry in entries:
+            student = by_id.get(entry["id_key"])
+            if student is None:
+                added_plan.append(
+                    {"id": entry["id"], "name": entry["name"], "roster_row": entry["row"]}
+                )
+                continue
+            matched_rows.add(student["row"])
+            if entry["name_key"] != student["name_key"]:
+                renamed.append(
+                    {
+                        "row": student["row"],
+                        "student_id": student["id"],
+                        "old_name": student["name"],
+                        "new_name": entry["name"],
+                    }
+                )
+    elif has_workbook_ids:
+        for entry in entries:
+            matches = by_name.get(entry["name_key"], [])
+            if len(matches) > 1:
+                raise ConflictError(
+                    f"Roster row {entry['row']}: '{entry['name']}' matches more than one "
+                    "student in the workbook — include a Student ID column to update safely."
+                )
+            if matches:
+                matched_rows.add(matches[0]["row"])
+            else:
+                added_plan.append({"id": None, "name": entry["name"], "roster_row": entry["row"]})
+        factory = _generated_id_factory({student["id_key"] for student in existing})
+        for added in added_plan:
+            added["id"] = factory()
+    elif has_roster_ids:
+        # The workbook has no ID column yet, so match by unique name and assign IDs now.
+        reserved = {entry["id_key"] for entry in entries}
+        for entry in entries:
+            matches = by_name.get(entry["name_key"], [])
+            if len(matches) > 1:
+                raise ConflictError(
+                    f"Roster row {entry['row']}: '{entry['name']}' matches more than one "
+                    "student in the workbook, which has no Student ID column yet — resolve "
+                    "the duplicate name first."
+                )
+            if not matches:
+                added_plan.append(
+                    {"id": entry["id"], "name": entry["name"], "roster_row": entry["row"]}
+                )
+                continue
+            student = matches[0]
+            if student["row"] in matched_rows:
+                raise ConflictError(
+                    f"Roster row {entry['row']}: '{entry['name']}' appears more than once "
+                    "and matches the same workbook student."
+                )
+            matched_rows.add(student["row"])
+            existing_ids_by_row[student["row"]] = entry["id"]
+        factory = _generated_id_factory(reserved)
+        for student in existing:
+            if student["row"] not in existing_ids_by_row:
+                existing_ids_by_row[student["row"]] = factory()
+    else:
+        for entry in entries:
+            matches = by_name.get(entry["name_key"], [])
+            if len(matches) > 1:
+                raise ConflictError(
+                    f"Roster row {entry['row']}: '{entry['name']}' matches more than one "
+                    "student in the workbook — include a Student ID column to update safely."
+                )
+            if matches:
+                matched_rows.add(matches[0]["row"])
+            else:
+                added_plan.append({"id": None, "name": entry["name"], "roster_row": entry["row"]})
+        for student in existing:
+            existing_ids_by_row[student["row"]] = student["id"]
+        factory = _generated_id_factory({student["id_key"] for student in existing})
+        for added in added_plan:
+            added["id"] = factory()
+
+    if not matched_rows:
+        raise ConflictError(
+            f"This roster has no students in common with {workbook_path.name}. "
+            "It does not look like an update for this gradebook — use 'New from roster' "
+            "to create a new gradebook."
+        )
+    missing = [
+        {"row": student["row"], "student_id": student["id"], "student_name": student["name"]}
+        for student in existing
+        if student["row"] not in matched_rows
+    ]
+    if not added_plan and not renamed:
+        raise ConflictError(
+            f"No roster changes needed for {workbook_path.name}: every student in "
+            f"{roster_path.name} is already in the workbook."
+        )
+
+    next_row = max(student["row"] for student in existing) + 1
+    added = [
+        {
+            "row": next_row + index,
+            "student_id": added_item["id"],
+            "student_name": added_item["name"],
+        }
+        for index, added_item in enumerate(added_plan)
+    ]
+    changes = [
+        {
+            "action": "rename",
+            "row": item["row"],
+            "student_id": item["student_id"],
+            "old_name": item["old_name"],
+            "new_name": item["new_name"],
+        }
+        for item in renamed
+    ] + [
+        {
+            "action": "add",
+            "row": item["row"],
+            "student_id": item["student_id"],
+            "student_name": item["student_name"],
+        }
+        for item in added
+    ]
+    summary = {
+        "students_added": len(added),
+        "students_updated": len(renamed),
+        "students_missing": len(missing),
+        "exams_added": 0,
+        "exams_updated": 0,
+        "marks_added": 0,
+        "marks_changed": 0,
+        "marks_deleted": 0,
+        "blanks": 0,
+    }
+    plan = {
+        "name_updates": [
+            {"row": item["row"], "old_name": item["old_name"], "new_name": item["new_name"]}
+            for item in renamed
+        ],
+        "new_students": [
+            {"id": item["student_id"], "name": item["student_name"]} for item in added
+        ],
+    }
+    if not has_workbook_ids:
+        plan["existing_ids"] = existing_ids_by_row
+
+    staging_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:6]
+    staging_folder = storage.staging_dir(workbook_path, staging_id)
+    staged_wb = staging_folder / "workbook.xlsx"
+    try:
+        staging_folder.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise SheetwrightError(f"Could not create a staging folder: {exc}") from exc
+    try:
+        shutil.copy2(workbook_path, staged_wb)
+        if (
+            storage.sha256_file(staged_wb) != base_hash
+            or storage.sha256_file(workbook_path) != base_hash
+        ):
+            raise SheetwrightError(
+                "The workbook changed while the preview was being prepared. "
+                "Nothing was saved — try again."
+            )
+        workbook.update_roster_in_workbook(staged_wb, layout["sheet_name"], plan)
+        staged_hash = storage.sha256_file(staged_wb)
+        changeset = {
+            "kind": "roster",
+            "staging_id": staging_id,
+            "workbook": str(workbook_path),
+            "workbook_name": workbook_path.name,
+            "sheet": layout["sheet_name"],
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "base_sha256": base_hash,
+            "staged_sha256": staged_hash,
+            "label": "Before class roster was updated",
+            "summary": summary,
+            "summary_text": _roster_summary_text(summary),
+            "changes": changes,
+            "added_students": added,
+            "renamed_students": renamed,
+            "missing_students": missing,
+            "warnings": [],
+        }
+        storage.write_json_atomic(staging_folder / "changeset.json", changeset)
+    except OSError as exc:
+        _cleanup_staged_folder(workbook_path, staging_folder)
+        raise SheetwrightError(f"Could not prepare the working copy: {exc}") from exc
+    except Exception:
+        _cleanup_staged_folder(workbook_path, staging_folder)
         raise
     changeset["staging_workbook"] = str(staged_wb)
     return changeset
@@ -662,16 +946,9 @@ def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) 
             f"This staged change belongs to a different workbook, not {workbook_path.name}. "
             "Nothing was saved."
         )
-    if changeset.get("kind", "exam") != "exam":
-        raise invalid
-    if changeset.get("exam_action", "add") not in {"add", "update"}:
-        raise invalid
-    if not isinstance(changeset.get("exam"), str) or not changeset["exam"].strip():
+    if changeset.get("kind", "exam") not in {"exam", "roster"}:
         raise invalid
     if not isinstance(changeset.get("sheet"), str) or not changeset["sheet"].strip():
-        raise invalid
-    exam_column = changeset.get("exam_column")
-    if not isinstance(exam_column, str) or not _COLUMN_RE.fullmatch(exam_column):
         raise invalid
     for field in ("base_sha256", "staged_sha256"):
         value = changeset.get(field)
@@ -679,6 +956,36 @@ def _load_changeset(changeset_path: Path, staging_id: str, workbook_path: Path) 
             raise invalid
     changes = changeset.get("changes")
     if not isinstance(changes, list) or not changes:
+        raise invalid
+    if changeset.get("kind", "exam") == "roster":
+        for change in changes:
+            if not isinstance(change, dict):
+                raise invalid
+            action = change.get("action")
+            row = change.get("row")
+            student_id = change.get("student_id")
+            if action not in {"add", "rename"}:
+                raise invalid
+            if isinstance(row, bool) or not isinstance(row, int) or row < 2:
+                raise invalid
+            if not isinstance(student_id, str) or not student_id.strip():
+                raise invalid
+            if action == "add":
+                name = change.get("student_name")
+                if not isinstance(name, str) or not name.strip():
+                    raise invalid
+            else:
+                for field in ("old_name", "new_name"):
+                    name = change.get(field)
+                    if not isinstance(name, str) or not name.strip():
+                        raise invalid
+        return changeset
+    if changeset.get("exam_action", "add") not in {"add", "update"}:
+        raise invalid
+    if not isinstance(changeset.get("exam"), str) or not changeset["exam"].strip():
+        raise invalid
+    exam_column = changeset.get("exam_column")
+    if not isinstance(exam_column, str) or not _COLUMN_RE.fullmatch(exam_column):
         raise invalid
     for change in changes:
         if not isinstance(change, dict):
@@ -739,6 +1046,8 @@ def edit_staged_mark(workbook_path, staging_id: str, student_id, new_value) -> d
     if not changeset_path.exists():
         raise SheetwrightError(f"No staged change '{staging_id}' found for {workbook_path.name}.")
     changeset = _load_changeset(changeset_path, staging_id, workbook_path)
+    if changeset.get("kind", "exam") == "roster":
+        raise SheetwrightError("This preview is a roster update; there are no marks to edit.")
     staged_wb = staging_folder / "workbook.xlsx"
     if not staged_wb.exists():
         raise SheetwrightError(f"Staged workbook is missing for '{staging_id}'.")
@@ -859,13 +1168,16 @@ def approve_staging(workbook_path, staging_id: str) -> dict:
         raise SheetwrightError(
             "The staged workbook was modified after the preview. Nothing was saved — run add again."
         )
-    workbook.validate_staged(
-        staged_wb,
-        changeset["exam"],
-        changeset["exam_column"],
-        changeset["changes"],
-        sheet_name=changeset["sheet"],
-    )
+    if changeset.get("kind", "exam") == "roster":
+        workbook.validate_staged_roster(staged_wb, changeset)
+    else:
+        workbook.validate_staged(
+            staged_wb,
+            changeset["exam"],
+            changeset["exam_column"],
+            changeset["changes"],
+            sheet_name=changeset["sheet"],
+        )
 
     history = storage.load_history(workbook_path)
     entry = storage.create_checkpoint(workbook_path, changeset.get("label") or "Before change")

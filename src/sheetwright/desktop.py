@@ -133,6 +133,16 @@ class DesktopState:
         self.last_result = None
         return changeset
 
+    def prepare_roster_preview(self, roster_path) -> dict:
+        """Stage adding/renaming students from a roster for the open gradebook."""
+        if self.workbook_path is None or self.inspection is None:
+            raise SheetwrightError("Choose a gradebook and its sheet first.")
+        self._refuse_while_preview_open("prepare another preview")
+        changeset = engine.stage_roster_update(self.workbook_path, roster_path, self.sheet_name)
+        self.changeset = changeset
+        self.last_result = None
+        return changeset
+
     def edit_mark(self, student_id, value) -> dict:
         """Change, add, or clear one mark in the open preview."""
         if self.workbook_path is None or self.changeset is None:

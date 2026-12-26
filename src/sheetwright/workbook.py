@@ -762,6 +762,174 @@ def ensure_hidden_id_column(path: Path, sheet_name: str) -> bool:
         wb.close()
 
 
+def _average_formula_for_new_row(
+    template_cell,
+    template_row: int,
+    new_row: int,
+    exam_cols: list[dict],
+    workbook_name: str,
+) -> str | None:
+    value = template_cell.value
+    if value is None or clean_text(value) == "":
+        if exam_cols:
+            raise SheetwrightError(
+                f"{workbook_name}: Average cell {template_cell.coordinate} is blank; "
+                "Sheetwright will not guess a formula for new students."
+            )
+        return None
+    parts = _simple_average_parts(value, template_row, exam_cols)
+    if parts is None:
+        raise SheetwrightError(
+            f"{workbook_name}: Average cell {template_cell.coordinate} must be a simple "
+            "AVERAGE of all exam columns; Sheetwright will not guess a custom formula."
+        )
+    prefix, args, suffix = parts
+    rewritten = re.sub(r"([A-Za-z]{1,3}\$?)(\d+)", lambda m: f"{m.group(1)}{new_row}", args)
+    return f"{prefix}{rewritten}{suffix}"
+
+
+def update_roster_in_workbook(path: Path, sheet_name: str | None, plan: dict) -> dict:
+    """Edit the staging copy: rename students, add IDs if needed, append new students."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Could not open staged workbook {path.name}: {exc}") from exc
+    try:
+        layout = _inspect_wb(wb, path.name, sheet_name)
+        ws = wb[layout["sheet_name"]]
+        name_col = layout["name_col"]
+        students_by_row = {student["row"]: student for student in layout["students"]}
+        template_row = max(students_by_row)
+
+        for update in plan.get("name_updates", []):
+            row = update["row"]
+            student = students_by_row.get(row)
+            if student is None:
+                raise SheetwrightError(f"Row {row} is not a student row in the staged workbook.")
+            cell = ws.cell(row=row, column=name_col)
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                raise SheetwrightError(
+                    f"Cell {cell.coordinate} has a formula; Sheetwright will not overwrite it."
+                )
+            if student["name"] != update["old_name"]:
+                raise SheetwrightError(
+                    f"Cell {cell.coordinate} does not match the previewed student name."
+                )
+            _set_literal(cell, update["new_name"])
+
+        id_col = layout["id_col"]
+        if id_col is None:
+            if layout["kind"] != "existing":
+                raise SheetwrightError("Staged workbook is missing its Student ID column.")
+            id_col = layout["last_col"] + 1
+            header_cell = ws.cell(row=1, column=id_col)
+            _copy_style(ws.cell(row=1, column=name_col), header_cell)
+            _set_literal(header_cell, ID_HEADER)
+            existing_ids = plan.get("existing_ids")
+            if not isinstance(existing_ids, dict):
+                raise SheetwrightError("Roster preview is missing student IDs for existing rows.")
+            for student in layout["students"]:
+                assigned = clean_id(existing_ids.get(student["row"]))
+                if not assigned:
+                    raise SheetwrightError(
+                        f"Roster preview is missing a Student ID for row {student['row']}."
+                    )
+                id_cell = ws.cell(row=student["row"], column=id_col)
+                _copy_style(ws.cell(row=student["row"], column=name_col), id_cell)
+                id_cell.number_format = "@"
+                _set_literal(id_cell, assigned)
+            column = ws.column_dimensions[get_column_letter(id_col)]
+            column.hidden = True
+            column.width = 16
+
+        max_col = max(
+            layout.get("last_col", 0),
+            id_col,
+            layout["avg_col"] or 0,
+            layout["name_col"],
+            max((exam["col"] for exam in layout["exam_cols"]), default=0),
+        )
+        for offset, new_student in enumerate(plan.get("new_students", [])):
+            row = template_row + 1 + offset
+            for col in range(1, ws.max_column + 1):
+                if ws.cell(row=row, column=col).value is not None:
+                    raise SheetwrightError(
+                        f"Row {row} below the students already has content; "
+                        "Sheetwright will not overwrite it."
+                    )
+            for col in range(1, max_col + 1):
+                _copy_style(ws.cell(row=template_row, column=col), ws.cell(row=row, column=col))
+            id_cell = ws.cell(row=row, column=id_col)
+            id_cell.number_format = "@"
+            _set_literal(id_cell, new_student["id"])
+            _set_literal(ws.cell(row=row, column=name_col), new_student["name"])
+            if layout["avg_col"] is not None:
+                avg_col = layout["avg_col"]
+                formula = _average_formula_for_new_row(
+                    ws.cell(row=template_row, column=avg_col),
+                    template_row,
+                    row,
+                    layout["exam_cols"],
+                    path.name,
+                )
+                if formula is not None:
+                    ws.cell(row=row, column=avg_col, value=formula)
+        wb.calculation.fullCalcOnLoad = True
+        wb.save(path)
+        return {"rows_added": len(plan.get("new_students", []))}
+    finally:
+        wb.close()
+
+
+def validate_staged_roster(path: Path, changeset: dict) -> dict:
+    """Make sure a staged roster update matches the previewed students."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path)
+    except Exception as exc:  # noqa: BLE001
+        raise SheetwrightError(f"Staged workbook is not readable: {exc}") from exc
+    try:
+        layout = _inspect_wb(wb, path.name, changeset.get("sheet"))
+        ws = wb[layout["sheet_name"]]
+        if layout["id_col"] is None:
+            raise SheetwrightError("Staged workbook is missing the hidden Student ID column.")
+        students_by_row = {student["row"]: student for student in layout["students"]}
+        for change in changeset.get("changes", []):
+            row = change.get("row")
+            student = students_by_row.get(row)
+            if student is None:
+                raise SheetwrightError(f"Staged workbook is missing the student in row {row}.")
+            if student["id"] != change.get("student_id"):
+                raise SheetwrightError(
+                    f"Staged workbook does not match the preview at row {row} (Student ID)."
+                )
+            if change.get("action") == "add":
+                if student["name"] != change.get("student_name"):
+                    raise SheetwrightError(
+                        f"Staged workbook does not match the preview at row {row} (student name)."
+                    )
+            elif change.get("action") == "rename":
+                if student["name"] != change.get("new_name"):
+                    raise SheetwrightError(
+                        f"Staged workbook does not match the preview at row {row} (student name)."
+                    )
+            else:
+                raise SheetwrightError("Staged roster preview has an invalid change.")
+        if layout["kind"] == "generated":
+            for student in layout["students"]:
+                average = ws.cell(row=student["row"], column=layout["avg_col"]).value
+                if average is not None and (
+                    not isinstance(average, str) or not average.startswith("=IFERROR(AVERAGE(")
+                ):
+                    raise SheetwrightError(
+                        f"Staged workbook is missing the Average formula for row {student['row']}."
+                    )
+        return layout
+    finally:
+        wb.close()
+
+
 def validate_staged(
     path: Path,
     exam_name: str,
