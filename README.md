@@ -4,7 +4,7 @@
 
 Sheetwright is a local-first Windows app for professors and anyone else who lives in spreadsheets. Drop in a file, snap a photo, or just speak — and get back a tidy Excel workbook in the layout you already use, faster than typing it by hand.
 
-> **Status:** early prototype. The file-based core loop works through a command-line interface and a local Tkinter desktop shell, including marks from CSV, Excel, Word, and text PDF files, updating an existing exam, editing marks in a preview, and updating a class roster; the packaged Windows installer, voice input, and photo/scan readers are not built yet.
+> **Status:** early prototype. The core loop works through a command-line interface and a local Tkinter desktop shell, including marks from CSV, Excel, Word, and text PDF files, updating an existing exam, editing marks in a preview, updating a class roster, and offline voice entry for marks on Windows; the packaged Windows installer and photo/scan readers are not built yet.
 
 ## What it will do
 
@@ -36,7 +36,7 @@ After installing with `pip install -e ".[dev]"` from the steps below:
 sheetwright app
 ```
 
-A local window opens. Start in **1 · Drop anything**: drop or choose any supported file and Sheetwright works out what it is. You can also choose the gradebook and marks file directly in **2 · Gradebook** and **3 · Marks & exam** (CSV, Excel, Word `.docx`, or PDF). Edit the exam name, and click **Preview changes** to see every mark and cell before saving. Click any student row in the preview to correct a mark, add a missing one, or clear one; the summary updates straight away. With a gradebook already open, drop or choose an updated class roster to preview adding and renaming students in that gradebook. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. Click **History…** to see earlier saved versions in plain words and restore any of them; your current workbook is saved as a new checkpoint first, so nothing is lost. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
+A local window opens. Start in **1 · Drop anything**: drop or choose any supported file and Sheetwright works out what it is. You can also choose the gradebook and marks file directly in **2 · Gradebook** and **3 · Marks & exam** (CSV, Excel, Word `.docx`, or PDF), or click **Voice entry…** to speak marks instead. Edit the exam name, and click **Preview changes** to see every mark and cell before saving. Click any student row in the preview to correct a mark, add a missing one, or clear one; the summary updates straight away. With a gradebook already open, drop or choose an updated class roster to preview adding and renaming students in that gradebook. Then click **Looks good — save now**, **Discard preview**, or **Undo last change**. Click **History…** to see earlier saved versions in plain words and restore any of them; your current workbook is saved as a new checkpoint first, so nothing is lost. If a workbook has several sheets that look like gradebooks, pick the right one from the Sheet list. Nothing leaves the laptop.
 
 ### One place to drop anything
 
@@ -99,6 +99,15 @@ Marks files can be `.docx` or `.pdf` instead of CSV/Excel:
 - **PDF:** text-based documents with one student per line, such as `Alice 88` (a trailing `/100` is allowed). Layout is read locally with `pypdf`; scanned image PDFs are not recognized yet and are refused with a plain message.
 - Both formats use the same roster matching, conflict checks, preview, save, and undo as CSV/Excel. Documents with no readable marks, password-protected PDFs, and Word files with several marks tables are refused instead of guessed at.
 
+### Voice entry (offline)
+
+With a gradebook open, click **Voice entry…** in **3 · Marks & exam** to speak marks using Windows' built-in local speech recognition (`System.Speech`):
+
+- Press **Start listening** and say entries such as “Alice 88” or “Ben seventy nine”. Rows fill in live as each phrase is recognized, with Student IDs or unique names matched against the open gradebook roster; unknown or ambiguous names and invalid marks are refused without changing the draft.
+- Quick spoken commands (also available as buttons): **undo** removes the last entry (restoring any mark it replaced), and **read back** reports the current count and total and reads them aloud locally.
+- **Use these marks** saves the draft as the marks source for the normal **Preview changes → Looks good** flow, with the same preview editing, checkpoint, and undo behavior. Nothing is written to the original workbook until you save.
+- Everything runs on this PC with no network calls. If Windows speech recognition, PowerShell/System.Speech, or a microphone is unavailable, the dialog shows a plain message and you can still choose or drop a marks file. The parser and draft model work on plain text and are tested with synthetic transcripts, so CI needs no microphone.
+
 ### Updating the class roster
 
 `update-roster` (and dropping a roster on an open gradebook in the desktop app) stages roster changes for the current gradebook:
@@ -126,7 +135,7 @@ The prototype is limited to `.xlsx` gradebooks, exact student ID or exact normal
 
 | Input | Planned reader |
 |---|---|
-| Live or recorded speech | Local speech-to-text (Whisper or Parakeet) |
+| Live or recorded speech | Windows built-in speech recognition for live marks now; recorded speech and other local engines later |
 | Word `.docx` and text PDF | Marks lists supported now; PowerPoint, scans, and handwriting later |
 | Excel, CSV | Existing sheets, rows, and formulas |
 | Photos and scans | Local photo-to-text; handwriting is flagged for a quick look |
